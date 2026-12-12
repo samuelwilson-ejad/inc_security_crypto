@@ -92,11 +92,13 @@ cc_library(
 
 cc_test(
     name = "session_registry_test",
+    timeout = "short",
     srcs = ["server/session/session_registry_test.cpp"],
     deps = [
         ":ipc_config",
         ":message_passing_server",
         "//score/crypto/src/daemon/control_plane",
+        "//score/crypto/src/daemon/data_manager",
         "@googletest//:gtest_main",
         "@score_communication//score/message_passing:message_passing",
     ],

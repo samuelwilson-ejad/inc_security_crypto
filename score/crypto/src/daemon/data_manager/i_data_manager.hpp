@@ -144,11 +144,14 @@ class IDataManager
      * Iterates over every root-level entry node registered for @p clientId and
      * recursively removes the whole subtree beneath each one.
      * This is terminal cleanup and must only be called after the client can no longer submit requests.
+     * Safe to call again for the same client, for example to retry a failed cleanup: nodes that were removed
+     * by an earlier call are not touched again.
      *
      * @param clientId  Identifier of the client whose nodes should be removed.
      * @param ignoreMissing If true, silently ignore if the clientId is not found; otherwise return an error.
-     * @return          @c std::monostate on success, or an @c score::crypto::daemon::common::DaemonErrorCode if any
-     * removal fails. The first encountered error is preserved; remaining nodes are still processed.
+     * @return          @c std::monostate on success, which means that no node of the client is left, or an
+     * @c score::crypto::daemon::common::DaemonErrorCode if any removal fails or nodes of the client remain. The
+     * first encountered error is preserved; remaining nodes are still processed.
      */
     virtual Expected<std::monostate, score::crypto::daemon::common::DaemonErrorCode> deleteClientNodes(
         ClientId clientId,

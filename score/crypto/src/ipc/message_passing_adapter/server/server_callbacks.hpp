@@ -33,6 +33,13 @@ using AuthorizationCallback =
     std::function<score::crypto::Expected<bool, score::crypto::daemon::common::DaemonErrorCode>(uid_t uid, gid_t gid)>;
 
 /// @brief Releases application-owned resources after a client session disconnects.
+/// @details Contract for implementations:
+/// - Runs on a server worker thread, never concurrently for the same client ID.
+/// - May be called more than once for the same client ID: a failed call is retried up to
+///   ipc::kMaxDisconnectCleanupRetries times, possibly on another worker. It must therefore be safe to repeat
+///   and must only touch what is still left for the client.
+/// - Success must mean that nothing is left for the client: the server then releases the client ID, which can
+///   be assigned to a new connection later. On failure the client ID stays quarantined.
 /// @param client_id Server-assigned identity of the disconnected client.
 /// @return Success when cleanup completes, or the daemon error that caused it to fail.
 using DisconnectCleanupCallback =

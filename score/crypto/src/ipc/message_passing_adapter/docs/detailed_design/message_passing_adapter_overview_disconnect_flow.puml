@@ -70,11 +70,11 @@ else Cleanup fails
 	alt A retry succeeds
 		Registry -> Registry: Release total and UID capacity reservations
 	else Retries exhausted or retry cannot be submitted
-		Registry -> Registry: Keep client quarantined; log error with client_id, uid and quarantined count
+		Registry -> Registry: Keep client quarantined; log with client_id, uid and quarantined count
 	end
 	note right of Registry
-		Retries are not counted as pending disconnects, so WaitForAllConnectionsClosed()
-		waits only for the first cleanup attempt of each detached connection.
+		A detached connection stays pending until this outcome is final,
+		so WaitForAllConnectionsClosed() also waits for its cleanup retries.
 	end note
 end
 

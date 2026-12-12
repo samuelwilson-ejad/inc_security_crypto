@@ -82,6 +82,8 @@ package "Message-Passing Adapter Server Side" as ServerSide {
     }
     class "SessionRegistry" as SessionRegistry {
         m_connections : map<IServerConnection*, shared_ptr<Session>>
+        m_client_states : map<ClientId, ClientState>
+        ClientState::session : shared_ptr<Session>, from detach until the cleanup outcome is final
     }
     class "Session" as Session {
         m_work_items : map<RequestId, shared_ptr<WorkItem>>

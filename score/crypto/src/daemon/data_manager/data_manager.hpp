@@ -124,6 +124,16 @@ class DataManager : public IDataManager
     removeEntryNodeFromIndex(ClientId clientId, DataNodeId nodeId, const std::lock_guard<std::mutex>& _lock);
 
     /**
+     * @brief Checks whether any node, entry-node index or busy mark is still held for @p clientId.
+     *
+     * @pre The caller must hold @p _lock on @c m_mutex.
+     * @param clientId  Client identifier to check.
+     * @param _lock     Proof that the caller holds the mutex.
+     * @return          True if the data manager still holds state for the client.
+     */
+    bool holdsClientNodesLocked(ClientId clientId, const std::lock_guard<std::mutex>& _lock) const;
+
+    /**
      * @brief Recursively removes @p rootNodeId and all of its descendants from storage.
      *
      * Performs a depth-first traversal, collecting nodes in post-order, then

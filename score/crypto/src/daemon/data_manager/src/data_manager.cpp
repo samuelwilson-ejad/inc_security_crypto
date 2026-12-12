@@ -188,6 +188,13 @@ Expected<std::monostate, score::crypto::daemon::common::DaemonErrorCode> DataMan
     {
         if (ignoreMissing)
         {
+            // Nodes that are not reachable from the entry-node index would otherwise be reported as deleted.
+            if (holdsClientNodesLocked(clientId, lock))
+            {
+                score::mw::log::LogError()
+                    << LOG_PREFIX << "deleteClientNodes: Nodes left without entry node for clientId:" << clientId;
+                return make_unexpected(score::crypto::daemon::common::DaemonErrorCode::kInternalError);
+            }
             m_id_counter_per_client.erase(clientId);
             return std::monostate{};
         }
@@ -207,12 +214,25 @@ Expected<std::monostate, score::crypto::daemon::common::DaemonErrorCode> DataMan
         }
     }
 
+    if (result.has_value() && holdsClientNodesLocked(clientId, lock))
+    {
+        score::mw::log::LogError() << LOG_PREFIX
+                                   << "deleteClientNodes: Nodes left after deletion for clientId:" << clientId;
+        result = make_unexpected(score::crypto::daemon::common::DaemonErrorCode::kInternalError);
+    }
+
     if (result.has_value())
     {
         m_id_counter_per_client.erase(clientId);
     }
 
     return result;
+}
+
+bool DataManager::holdsClientNodesLocked(ClientId clientId, const std::lock_guard<std::mutex>& /*_lock*/) const
+{
+    return (m_entry_nodes_per_client.find(clientId) != m_entry_nodes_per_client.end()) ||
+           (m_node_map.find(clientId) != m_node_map.end()) || (m_busy_nodes.find(clientId) != m_busy_nodes.end());
 }
 
 Expected<std::monostate, score::crypto::daemon::common::DaemonErrorCode> DataManager::deleteNode(ClientId clientId,

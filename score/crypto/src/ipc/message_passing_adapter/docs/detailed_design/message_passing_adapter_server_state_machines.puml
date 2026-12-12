@@ -183,7 +183,7 @@ RC -[dashed,#red]-> SE : **D9** after a failed cleanup, TryScheduleCleanupRetry(
 ' Flow S (blue): server start / stop
 SSM -[dashed,#blue]-> EX : **S1** Start(): executor Start(handler_factory)
 SSM -[dashed,#blue]-> RC : **S2** Start(): StartAcceptConnections()
-SSM -[dashed,#orange]-> RC : **S3** Stop(): StopAcceptConnections(), then DrainConnections()\ncalls DetachAllConnections() [every client is marked kCleanupPending, begins session draining, then loses its mapping]\n**S5** WaitForTermination(): WaitForAllConnectionsClosed()\n[blocks until the first D8 completed for all clients;\ncleanup retries (D9) are not waited for]
+SSM -[dashed,#orange]-> RC : **S3** Stop(): StopAcceptConnections(), then DrainConnections()\ncalls DetachAllConnections() [every client is marked kCleanupPending, begins session draining, then loses its mapping]\n**S5** WaitForTermination(): WaitForAllConnectionsClosed()\n[blocks until every client is released or quarantined,\nincluding its cleanup retries (D9)]
 SSM -[dashed,#orange]-> SE : **S4** DrainConnections() calls Session::Disconnect()\nfor every detached Session after registry unlock, continues as D4 to D8
 SSM -[dashed,#orange]-> EX : **S6** WaitForTermination(): Shutdown() + Join()\n[only after S5, so cleanup jobs (D5) can still be submitted]
 

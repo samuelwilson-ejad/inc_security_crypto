@@ -40,6 +40,9 @@ namespace score::crypto::daemon::detail
 /// @param key_management_service Service that cleans up the client's key-management state; may be null.
 /// @param cert_management_service Service that cleans up the client's certificate and trust-store state; may be null.
 /// @return A callback that invokes the available cleanup services and reports data-manager failures.
+/// @note The server may invoke the callback again for the same client ID after a failure. Every step is safe to
+/// repeat: the data manager deletes only the client's remaining nodes and reports success only when none is left,
+/// and the key and certificate services release only references the client still holds.
 score::crypto::ipc::message_passing::DisconnectCleanupCallback MakeDisconnectCleanupCallback(
     std::shared_ptr<data_manager::IDataManager> data_manager,
     std::shared_ptr<key_management::KeyManagementService> key_management_service,

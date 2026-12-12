@@ -47,7 +47,8 @@ static_assert(kMaxConnectionsPerUid <= kMaxTotalConnections,
 /// @details Bounds the client send storage and server notification storage requirements.
 /// @note A connection will only be freed, after the server side cleanup has completed.
 // This may temporarily reduce the number of available connections.
-// In case the cleanup fails, the connection will remain occupied.
+// In case the cleanup fails, it is retried (kMaxDisconnectCleanupRetries); if no attempt succeeds,
+// the connection remains occupied.
 inline constexpr std::uint32_t kMaxOutstandingOperationsPerConnection = 31U;
 /// @brief Number of client sends reserved for outstanding operations on one connection.
 inline constexpr std::uint32_t kClientQueuedSendCapacity = kMaxOutstandingOperationsPerConnection;
@@ -97,10 +98,12 @@ static_assert(kCleanupQueueCapacity >= kMaxTotalConnections,
               "The cleanup queue must hold one job for every admitted client identity");
 
 /// @brief Number of times a failed disconnect cleanup is retried before the client stays quarantined.
-/// @details Each retry is submitted as a new cleanup job after the previous attempt has finished, so a client
-/// never has more than one cleanup job queued or running and kCleanupQueueCapacity remains sufficient.
-/// The client ID and its capacity reservations are released only after a cleanup attempt succeeds.
-inline constexpr std::uint32_t kMaxDisconnectCleanupRetries = 3U;
+/// @details A retry is submitted only from the completion of the previous attempt, so the cleanup callback never
+/// runs concurrently for one client and kCleanupQueueCapacity remains sufficient. The client ID and its capacity
+/// reservations are released only after a cleanup attempt succeeds. One retry covers an attempt that was aborted
+/// by an exception; a cleanup that fails on inconsistent daemon state fails again on every retry.
+inline constexpr std::uint32_t kMaxDisconnectCleanupRetries = 1U;
+static_assert(kMaxDisconnectCleanupRetries >= 1U, "A failed disconnect cleanup must be retried at least once");
 
 }  // namespace score::crypto::ipc
 

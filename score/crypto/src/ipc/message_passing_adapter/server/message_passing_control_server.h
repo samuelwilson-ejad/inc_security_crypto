@@ -60,7 +60,8 @@ class MessagePassingControlServer final : public daemon::control_plane::IControl
     /// @param factory Factory that creates one request-handler chain per worker.
     /// @param config IPC endpoint and transport configuration retained by the server.
     /// @param authorization Optional callback deciding whether peers may connect; defaults to deny.
-    /// @param cleanup_callback Optional callback invoked after each client session drains.
+    /// @param cleanup_callback Optional callback invoked after each client session drains; it may be invoked again
+    /// for the same client ID after a failure, see DisconnectCleanupCallback.
     /// @return The server, or an error if arguments or allocation are invalid.
     static score::crypto::Expected<std::unique_ptr<MessagePassingControlServer>,
                                    score::crypto::daemon::common::DaemonErrorCode>

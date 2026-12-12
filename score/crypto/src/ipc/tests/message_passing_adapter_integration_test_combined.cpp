@@ -29,6 +29,8 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <future>
 #include <memory>
 #include <mutex>
@@ -152,6 +154,14 @@ class HandlerBlocker final
 class CleanupObserver final
 {
   public:
+    /// @param fail_cleanup  When true, every cleanup attempt reports a failure.
+    explicit CleanupObserver(const bool fail_cleanup = false) noexcept : m_fail_cleanup(fail_cleanup) {}
+
+    bool fail_cleanup() const noexcept
+    {
+        return m_fail_cleanup;
+    }
+
     void Record() noexcept
     {
         {
@@ -176,10 +186,48 @@ class CleanupObserver final
     }
 
   private:
+    const bool m_fail_cleanup;
     mutable std::mutex m_mutex{};
     std::condition_variable m_condition{};
     std::size_t m_cleanup_count{0U};
 };
+
+DisconnectCleanupCallback MakeCleanupCallback(std::shared_ptr<CleanupObserver> cleanup_observer)
+{
+    if (cleanup_observer == nullptr)
+    {
+        return {};
+    }
+    return [observer = std::move(cleanup_observer)](const protocol::ClientId) {
+        observer->Record();
+        if (observer->fail_cleanup())
+        {
+            return score::crypto::Expected<std::monostate, DaemonErrorCode>{
+                score::crypto::make_unexpected(DaemonErrorCode::kInternalError)};
+        }
+        return score::crypto::Expected<std::monostate, DaemonErrorCode>{std::monostate{}};
+    };
+}
+
+AuthorizationCallback AllowAllClients()
+{
+    return [](const auto, const auto) -> score::crypto::Expected<bool, DaemonErrorCode> {
+        return score::crypto::Expected<bool, DaemonErrorCode>{true};
+    };
+}
+
+// Runs @p action on its own thread. If it does not finish in time, the test binary is aborted instead of hanging.
+template <typename Action>
+void FinishWithin(const std::chrono::seconds timeout, const char* const what, Action action)
+{
+    auto done = std::async(std::launch::async, std::move(action));
+    if (done.wait_for(timeout) != std::future_status::ready)
+    {
+        ADD_FAILURE() << what << " did not finish within " << timeout.count() << " s";
+        static_cast<void>(std::fflush(stdout));
+        std::abort();
+    }
+}
 
 class EchoRequestHandler final : public daemon::control_plane::IRequestHandler
 {
@@ -330,20 +378,11 @@ class RunningServer final
 
     bool Start()
     {
-        DisconnectCleanupCallback cleanup_callback{};
-        if (m_cleanup_observer != nullptr)
-        {
-            cleanup_callback = [observer = m_cleanup_observer](const protocol::ClientId) {
-                observer->Record();
-                return score::crypto::Expected<std::monostate, DaemonErrorCode>{std::monostate{}};
-            };
-        }
+        DisconnectCleanupCallback cleanup_callback = MakeCleanupCallback(m_cleanup_observer);
 
         if (!m_authorization_callback)
         {
-            m_authorization_callback = [](const auto, const auto) -> score::crypto::Expected<bool, DaemonErrorCode> {
-                return score::crypto::Expected<bool, DaemonErrorCode>{true};
-            };
+            m_authorization_callback = AllowAllClients();
         }
 
         auto created_server = MessagePassingControlServer::Create(
@@ -957,6 +996,86 @@ TEST(MessagePassingAdapterIntegrationTest, DisconnectRunsCleanupExactlyOnce)
 
     server.StopAndJoin();
     EXPECT_EQ(cleanup_observer->count(), 1U);
+}
+
+TEST(MessagePassingAdapterIntegrationTest, FailedDisconnectCleanupIsRetriedOnceAndStopCompletes)
+{
+    auto cleanup_observer = std::make_shared<CleanupObserver>(true);
+    RunningServer server{cleanup_observer};
+    ASSERT_TRUE(server.Start());
+
+    auto created_client = MessagePassingControlClient::Create(server.service_identifier());
+    ASSERT_TRUE(created_client.has_value());
+    auto client = std::move(created_client).value();
+    auto request = MakeEchoRequest(kPayload);
+    const auto response = client->SendRequest(request, std::chrono::milliseconds{2000});
+    ASSERT_NO_FATAL_FAILURE(ExpectEchoResponse(response, kPayload));
+
+    client.reset();
+    constexpr std::size_t kExpectedAttempts{1U + ::score::crypto::ipc::kMaxDisconnectCleanupRetries};
+    ASSERT_TRUE(cleanup_observer->WaitForCount(kExpectedAttempts, std::chrono::seconds{5}))
+        << "The failed disconnect cleanup was not retried";
+
+    FinishWithin(std::chrono::seconds{10}, "Stop and WaitForTermination", [&server] {
+        server.StopAndJoin();
+    });
+    EXPECT_EQ(cleanup_observer->count(), kExpectedAttempts);
+}
+
+TEST(MessagePassingAdapterIntegrationTest, FailingCleanupOfClientConnectedAtStopDoesNotBlockTermination)
+{
+    auto cleanup_observer = std::make_shared<CleanupObserver>(true);
+    RunningServer server{cleanup_observer};
+    ASSERT_TRUE(server.Start());
+
+    auto created_client = MessagePassingControlClient::Create(server.service_identifier());
+    ASSERT_TRUE(created_client.has_value());
+    auto client = std::move(created_client).value();
+    auto request = MakeEchoRequest(kPayload);
+    const auto response = client->SendRequest(request, std::chrono::milliseconds{2000});
+    ASSERT_NO_FATAL_FAILURE(ExpectEchoResponse(response, kPayload));
+
+    // Stop detaches the connected client; WaitForTermination returns once its cleanup, including the retry, has
+    // reached its final outcome.
+    FinishWithin(std::chrono::seconds{10}, "Stop and WaitForTermination", [&server] {
+        server.StopAndJoin();
+    });
+    EXPECT_EQ(cleanup_observer->count(), 1U + ::score::crypto::ipc::kMaxDisconnectCleanupRetries);
+    client.reset();
+}
+
+TEST(MessagePassingAdapterIntegrationTest, ServerDestructorDoesNotHangOnFailingCleanup)
+{
+    auto cleanup_observer = std::make_shared<CleanupObserver>(true);
+    const std::string service_identifier{MakeServiceIdentifier()};
+    score::crypto::daemon::config::IPCConfig ipc_config;
+    ipc_config.SetEndpoint(service_identifier);
+    auto created_server = MessagePassingControlServer::Create(
+        std::make_unique<EchoHandlerFactory>(std::make_shared<HandlerBlocker>(),
+                                             std::make_shared<HandlerBlocker>(),
+                                             std::make_shared<std::atomic<std::size_t>>(0U)),
+        ipc_config,
+        AllowAllClients(),
+        MakeCleanupCallback(cleanup_observer));
+    ASSERT_TRUE(created_server.has_value());
+    auto server = std::move(created_server).value();
+    ASSERT_TRUE(server->Start().has_value());
+
+    auto created_client = MessagePassingControlClient::Create(service_identifier);
+    ASSERT_TRUE(created_client.has_value());
+    auto client = std::move(created_client).value();
+    auto request = MakeEchoRequest(kPayload);
+    const auto response = client->SendRequest(request, std::chrono::milliseconds{2000});
+    ASSERT_NO_FATAL_FAILURE(ExpectEchoResponse(response, kPayload));
+
+    // The destructor stops without waiting for connections: the first attempt runs while the executor drains, and
+    // a retry submitted after the executor started to stop is rejected, leaving the client quarantined.
+    FinishWithin(std::chrono::seconds{10}, "Server destructor", [&server] {
+        server.reset();
+    });
+    EXPECT_GE(cleanup_observer->count(), 1U);
+    EXPECT_LE(cleanup_observer->count(), 1U + ::score::crypto::ipc::kMaxDisconnectCleanupRetries);
+    client.reset();
 }
 
 TEST(MessagePassingAdapterIntegrationTest, CleanupWaitsUntilLastWorkItemCompletes)

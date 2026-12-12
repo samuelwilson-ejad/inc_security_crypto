@@ -158,8 +158,9 @@ void Session::StartCleanupJob() noexcept
     const auto submit_result = SubmitCleanupJob();
     if (!submit_result.has_value())
     {
-        score::mw::log::LogError() << "[MESSAGE_PASSING_SERVER] Failed to schedule disconnect cleanup for client_id="
-                                   << m_client_id << " (error=" << static_cast<int>(submit_result.error()) << ")";
+        // Reported as a failed attempt; the registry logs the final outcome.
+        score::mw::log::LogWarn() << "[MESSAGE_PASSING_SERVER] Failed to schedule disconnect cleanup for client_id="
+                                  << m_client_id << " (error=" << static_cast<int>(submit_result.error()) << ")";
         FinishCleanup(false);
     }
 }
@@ -175,15 +176,13 @@ Session::SubmitCleanupJob() noexcept
             return session->RunCleanup();
         });
     }
+    // The callers log the returned error.
     catch (const std::bad_alloc&)
     {
-        score::mw::log::LogError()
-            << "[MESSAGE_PASSING_SERVER] Allocation failed while submitting cleanup for client_id=" << m_client_id;
         return score::crypto::make_unexpected(score::crypto::daemon::common::DaemonErrorCode::kAllocationFailed);
     }
     catch (...)
     {
-        score::mw::log::LogError() << "[MESSAGE_PASSING_SERVER] Cleanup submission threw for client_id=" << m_client_id;
         return score::crypto::make_unexpected(score::crypto::daemon::common::DaemonErrorCode::kInternalError);
     }
 }
@@ -260,8 +259,9 @@ IWorkItemSubmitter::JobResult Session::RunCleanup() noexcept
     const bool cleanup_succeeded = cleanup_result.has_value();
     if (!cleanup_succeeded)
     {
-        score::mw::log::LogError() << "[MESSAGE_PASSING_SERVER] Disconnect cleanup failed for client_id=" << m_client_id
-                                   << " (error=" << static_cast<int>(cleanup_result.error()) << ")";
+        // The registry logs the final outcome (retry succeeded or client quarantined) as an error.
+        score::mw::log::LogWarn() << "[MESSAGE_PASSING_SERVER] Disconnect cleanup failed for client_id=" << m_client_id
+                                  << " (error=" << static_cast<int>(cleanup_result.error()) << ")";
     }
     FinishCleanup(cleanup_succeeded);
     if (!cleanup_result.has_value())

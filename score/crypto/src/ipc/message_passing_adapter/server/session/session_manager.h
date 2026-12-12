@@ -74,7 +74,7 @@ class SessionManager final
     /// @return Success when draining begins, or an error if the registry cannot snapshot connections.
     score::crypto::Expected<std::monostate, score::crypto::daemon::common::DaemonErrorCode> DrainConnections() noexcept;
 
-    /// @brief Waits until all detached sessions finish cleanup.
+    /// @brief Waits until all detached sessions finish cleanup, including cleanup retries.
     void WaitForAllConnectionsClosed() noexcept;
 
   private:
