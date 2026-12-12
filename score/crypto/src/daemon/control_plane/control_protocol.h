@@ -21,6 +21,7 @@
 #include <functional>
 
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -141,6 +142,10 @@ struct ControlRequest
     };
     std::chrono::steady_clock::time_point deadline{};
     std::vector<SingleOperationRequest> operations;
+    /// Client side only, never serialized: resources the daemon may access while it executes this request,
+    /// such as holds on pool SHM slots referenced by DataShm parameters. The client transport keeps them
+    /// alive until the daemon is known to be done with the request, also when the caller stops waiting.
+    std::shared_ptr<const void> in_flight_resources{};
 };
 
 /// Response from control operation

@@ -19,6 +19,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 
 namespace score::crypto::ipc::message_passing
@@ -64,6 +65,9 @@ class PendingCall final
     std::mutex mutex;
     State state{State::kPending};
     score::crypto::Expected<daemon::control_plane::protocol::ControlResponse, score::crypto::CryptoErrorCode> result;
+    /// Resources the daemon may use while it executes the request; set and released by PendingCallRegistry under
+    /// its lock.
+    std::shared_ptr<const void> in_flight_resources{};
 };
 
 }  // namespace score::crypto::ipc::message_passing

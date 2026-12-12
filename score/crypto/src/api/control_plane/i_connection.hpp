@@ -27,6 +27,10 @@ namespace score::crypto::api::control_plane
 /// Callers must serialize requests that use the same stateful context. Access to
 /// the connection lifecycle, including GetConnectionNodeId()
 /// and destruction, must also be externally serialized.
+///
+/// SendRequest() takes over the request's in_flight_resources and keeps them alive
+/// until the daemon is known to be done with the request, which may be after
+/// SendRequest() has returned with a timeout or transport error.
 class IConnection
 {
   protected:

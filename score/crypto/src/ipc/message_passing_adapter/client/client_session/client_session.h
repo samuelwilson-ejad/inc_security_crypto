@@ -52,6 +52,9 @@ class ClientSession final : public std::enable_shared_from_this<ClientSession>
     ~ClientSession() noexcept;
 
     /// @brief Sends a request and waits up to the supplied timeout.
+    /// @details Takes over request.in_flight_resources and keeps them until the daemon is known to be done with
+    /// the request: released with the terminal response or when the request was not sent, retained past a
+    /// timeout or transport failure until the late response arrives or the session is destroyed.
     /// @param request Request whose ID and deadline are assigned by the session.
     /// @param timeout Maximum duration to await the response, subject to the configured cap.
     /// @return The response or the corresponding serialization, transport, or timeout error.

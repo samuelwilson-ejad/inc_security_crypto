@@ -35,9 +35,19 @@ ClientSession -> PendingRegistry: WaitForCallResponse(request_id, call, deadline
 PendingRegistry -> PendingCall: WaitForResponse(deadline + grace)
 PendingCall -> PendingCall: **condition_variable.wait_until(...)**
 PendingCall --> PendingRegistry: Response wait timed out
-PendingRegistry -> PendingRegistry: FailCall(request_id, call, kOperationResponseTimedOut)
+PendingRegistry -> PendingRegistry: AbandonCall(request_id, call, kOperationResponseTimedOut)
+note right of PendingRegistry
+  A call with in-flight resources (e.g. pool SHM slot holds)
+  is kept as abandoned: the daemon may still execute it.
+end note
 PendingRegistry --> ClientSession: Client-side timeout
 ClientSession --> Client: Return timeout
 Client --> Application: Operation response timed out
+
+== Later: the daemon finishes the request ==
+Transport -> ClientConnection: Late terminal response
+ClientConnection -> ClientSession: NotifyCallback(response bytes)
+ClientSession -> PendingRegistry: CompleteCall(request_id, response)
+PendingRegistry -> PendingRegistry: Remove abandoned call, release its in-flight resources
 
 @enduml

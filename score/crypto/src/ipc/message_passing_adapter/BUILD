@@ -11,7 +11,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # *******************************************************************************
 
-load("@rules_cc//cc:defs.bzl", "cc_library")
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
 
 cc_library(
     name = "ipc_config",
@@ -50,6 +50,16 @@ cc_library(
         "@score_baselibs//score/language/futurecpp",
         "@score_baselibs//score/mw/log",
         "@score_communication//score/message_passing:message_passing",
+    ],
+)
+
+cc_test(
+    name = "pending_call_registry_test",
+    srcs = ["client/client_session/pending_call_registry_test.cpp"],
+    deps = [
+        ":ipc_config",
+        ":message_passing_client",
+        "@googletest//:gtest_main",
     ],
 )
 

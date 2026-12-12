@@ -73,6 +73,18 @@ PendingCallRegistry
 Registers client calls and correlates terminal responses by request ID. Owns the pending-call map
 for a client session and propagates transport failures to all calls.
 
+A request can carry in-flight resources that the daemon may access while it executes the request,
+such as holds on pool SHM slots. If the caller stops waiting while the daemon may still execute the
+request (client-side timeout, transport failure after the request was sent), the call is kept as an
+abandoned call and its resources stay alive until the late terminal response arrives or the session
+is destroyed. Abandoned calls keep their request ID reserved, so a late response never completes
+another call. They do not count towards the per-connection call limit: the connection is shared by
+every crypto stack of the process (one per endpoint), and a late response that never arrives would
+otherwise reduce that shared limit for the lifetime of the connection. Their number is bounded in
+practice by what they hold: each keeps at least one pool slot quarantined, so a pool full of
+quarantined slots stops further pool-backed requests. When a call completes normally, its
+resources are released before the waiting caller is woken.
+
 PendingCall
 ^^^^^^^^^^^
 

@@ -73,7 +73,9 @@ score::crypto::Expected<protocol::ControlResponse, score::crypto::CryptoErrorCod
         return score::crypto::make_unexpected(score::crypto::CryptoErrorCode::kOperationTimedOut);
     }
 
-    auto registration_result = m_pending_call_registry.BeginCall();
+    // The registry keeps the request's in-flight resources until the daemon is known to be done with it,
+    // which can be after this call has returned (timeout, transport failure after the send).
+    auto registration_result = m_pending_call_registry.BeginCall(std::move(request.in_flight_resources));
     if (!registration_result.has_value())
     {
         return score::crypto::make_unexpected(registration_result.error());
@@ -99,6 +101,9 @@ score::crypto::Expected<protocol::ControlResponse, score::crypto::CryptoErrorCod
     const auto send_result = TransferRequestBytes(score::cpp::span<const std::uint8_t>{bytes.data(), bytes.size()});
     if (!send_result.has_value())
     {
+        // FailCall releases the in-flight resources: a failed Send means the request was not queued, so the daemon
+        // never sees it. (With truly_async, IClientConnection::Send fails only before queueing: message too large,
+        // connection not ready, or send queue full.) A queued request lost later is handled by FailAllPendingCalls.
         m_pending_call_registry.FailCall(request_id, call, send_result.error());
         return score::crypto::make_unexpected(send_result.error());
     }
