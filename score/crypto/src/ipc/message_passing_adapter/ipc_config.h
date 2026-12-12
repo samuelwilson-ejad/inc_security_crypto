@@ -96,6 +96,12 @@ inline constexpr std::uint32_t kCleanupQueueCapacity = kMaxTotalConnections;
 static_assert(kCleanupQueueCapacity >= kMaxTotalConnections,
               "The cleanup queue must hold one job for every admitted client identity");
 
+/// @brief Number of times a failed disconnect cleanup is retried before the client stays quarantined.
+/// @details Each retry is submitted as a new cleanup job after the previous attempt has finished, so a client
+/// never has more than one cleanup job queued or running and kCleanupQueueCapacity remains sufficient.
+/// The client ID and its capacity reservations are released only after a cleanup attempt succeeds.
+inline constexpr std::uint32_t kMaxDisconnectCleanupRetries = 3U;
+
 }  // namespace score::crypto::ipc
 
 #endif  // SCORE_CRYPTO_IPC_MESSAGE_PASSING_ADAPTER_IPC_CONFIG_H

@@ -46,7 +46,7 @@ enum class SessionState : std::uint8_t
     kReadyForCleanup,  ///< All admitted work is complete and cleanup may start.
     kCleanupRunning,   ///< The disconnect cleanup callback is executing.
     kCleanupFinished,  ///< Disconnect cleanup completed successfully.
-    kCleanupFailed,    ///< Disconnect cleanup failed; the reservation is retained.
+    kCleanupFailed,    ///< Disconnect cleanup failed; the reservation is retained until a retry succeeds.
 };
 
 /**
@@ -84,6 +84,15 @@ class Session final : public std::enable_shared_from_this<Session>
     /// @brief Continues disconnection and schedules cleanup when the work queue is drained.
     void Disconnect() noexcept;
 
+    /// @brief Submits another disconnect cleanup attempt after a failed cleanup.
+    /// @details Only valid in kCleanupFailed. When submitted, the session returns to kReadyForCleanup and the
+    /// attempt reports its result through the cleanup-finished callback, like the first attempt. When not
+    /// submitted, the session stays kCleanupFailed and the cleanup-finished callback is not invoked.
+    /// @note Must not be called with the registry lock held.
+    /// @return Success if the retry was submitted, or an error if the session cannot retry or submission fails.
+    score::crypto::Expected<std::monostate, score::crypto::daemon::common::DaemonErrorCode>
+    TryScheduleCleanupRetry() noexcept;
+
     /// @brief Checks if the session is currently active.
     /// @return True if the session is active, false otherwise.
     bool IsActive() noexcept;
@@ -115,6 +124,10 @@ class Session final : public std::enable_shared_from_this<Session>
 
     /// @brief Starts the cleanup stage for this session.
     void StartCleanupJob() noexcept;
+
+    /// @brief Submits RunCleanup() as a cleanup job.
+    /// @return Success if the executor accepted the job, or the submission error.
+    score::crypto::Expected<std::monostate, score::crypto::daemon::common::DaemonErrorCode> SubmitCleanupJob() noexcept;
 
     /// @brief Submitted function at cleanup.
     /// @return The result of the cleanup job.

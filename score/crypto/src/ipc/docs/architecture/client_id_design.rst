@@ -65,7 +65,9 @@ Connection and cleanup cases
 * A successfully completed disconnect cleanup releases the ID reservation.
   The generation has already advanced, so that ID is not normally reused.
   Failed cleanup quarantines the ID and retains its capacity reservation; it
-  cannot be reused while quarantined.
+  cannot be reused while quarantined. The cleanup is retried a bounded number
+  of times (``kMaxDisconnectCleanupRetries``); the ID and its reservation are
+  released only after a retry succeeds, otherwise they stay quarantined.
 * The generation is 32 bits and wraps, skipping zero. The registry skips IDs
   that are still reserved, but a fully cleaned-up ID can recur after wraparound.
   The sequence restarts at 1 when the daemon restarts, so ``ClientId`` values

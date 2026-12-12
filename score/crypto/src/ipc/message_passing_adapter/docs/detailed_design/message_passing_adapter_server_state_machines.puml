@@ -67,16 +67,22 @@ state "FixedWorkerWorkItemExecutor\nimplements IWorkItemSubmitter:\nTrySubmitWor
 state "SessionRegistry\nClientLifecycleState\n(one per client_id)" as RC {
   state "kConnectionActive" as RC_Active
   state "kCleanupPending" as RC_Pending
+  state "kCleanupRetryPending" as RC_Retry
   state "kConnectionQuarantined" as RC_Quar
   state "entry removed\n(UID slot released)" as RC_Removed
 
   [*] -[#purple]-> RC_Active : TryRegisterAuthorizedConnection()\n[admissions enabled, capacity ok]
   RC_Active -[#red]-> RC_Pending : DetachConnection()
   RC_Pending -[#red]-> RC_Removed : OnCleanupFinished(client_id, true)
-  RC_Pending -[#red]-> RC_Quar : OnCleanupFinished(client_id, false)\nor UID reservation missing
+  RC_Pending -[#red]-> RC_Retry : OnCleanupFinished(client_id, false)\n[retry budget left]
+  RC_Pending -[#red]-> RC_Quar : OnCleanupFinished(client_id, false)\n[no retry budget]\nor UID reservation missing
+  RC_Retry -[#red]-> RC_Removed : OnCleanupFinished(client_id, true)
+  RC_Retry -[#red]-> RC_Retry : OnCleanupFinished(client_id, false)\n[retry budget left]
+  RC_Retry -[#red]-> RC_Quar : OnCleanupFinished(client_id, false)\n[retry budget exhausted]\nor retry not submitted\nor UID reservation missing
 
   RC_Active : entry / **C2** SessionFactory creates [Session]
   RC_Pending : entry / **D2** BeginDisconnect() [Session]
+  RC_Retry : entry / **D9** TryScheduleCleanupRetry() [Session]
 }
 
 state "Session\n(one per connection)" as SE {
@@ -95,6 +101,7 @@ state "Session\n(one per connection)" as SE {
   SE_Ready -[#red]-> SE_Failed : TrySubmitCleanup() failed\nor threw
   SE_Running -[#red]-> SE_Finished : cleanup_callback OK
   SE_Running -[#red]-> SE_Failed : cleanup_callback failed\nor threw
+  SE_Failed -[#red]-> SE_Ready : TryScheduleCleanupRetry()\n[retry submitted]
 
   SE_Active : do / **R5** connection.Notify(response bytes) [IServerConnection]
   SE_Draining : do / wait for admitted [WorkItem]s to complete
@@ -171,11 +178,12 @@ WI -[dashed,#red]-> SE : **R7** / **D5** Complete() calls OnWorkItemCompleted()\
 SE -[dashed,#red]-> EX : **D6** TrySubmitCleanup(RunCleanup)
 EX -[dashed,#red]-> SE : **D7** worker runs RunCleanup()
 SE -[dashed,#red]-> RC : **D8** FinishCleanup() calls\nOnCleanupFinished()
+RC -[dashed,#red]-> SE : **D9** after a failed cleanup, TryScheduleCleanupRetry()\n[after registry lock release, at most kMaxDisconnectCleanupRetries times;\ncontinues as D6 to D8]
 
 ' Flow S (blue): server start / stop
 SSM -[dashed,#blue]-> EX : **S1** Start(): executor Start(handler_factory)
 SSM -[dashed,#blue]-> RC : **S2** Start(): StartAcceptConnections()
-SSM -[dashed,#orange]-> RC : **S3** Stop(): StopAcceptConnections(), then DrainConnections()\ncalls DetachAllConnections() [every client is marked kCleanupPending, begins session draining, then loses its mapping]\n**S5** WaitForTermination(): WaitForAllConnectionsClosed()\n[blocks until D8 completed for all clients]
+SSM -[dashed,#orange]-> RC : **S3** Stop(): StopAcceptConnections(), then DrainConnections()\ncalls DetachAllConnections() [every client is marked kCleanupPending, begins session draining, then loses its mapping]\n**S5** WaitForTermination(): WaitForAllConnectionsClosed()\n[blocks until the first D8 completed for all clients;\ncleanup retries (D9) are not waited for]
 SSM -[dashed,#orange]-> SE : **S4** DrainConnections() calls Session::Disconnect()\nfor every detached Session after registry unlock, continues as D4 to D8
 SSM -[dashed,#orange]-> EX : **S6** WaitForTermination(): Shutdown() + Join()\n[only after S5, so cleanup jobs (D5) can still be submitted]
 
@@ -192,7 +200,7 @@ legend right
   target machine is given in square brackets.
     C1-C2 (purple): OnConnect, connection establishment.
     R1-R7 (green): OnRequest, admission, submission, execution, response.
-    D1-D8 (red): OnDisconnect, draining and cleanup.
+    D1-D9 (red): OnDisconnect, draining, cleanup and cleanup retries.
     S1-S2 (blue): ServerStateMachine Start() from kStopped through kStarting.
     S3-S6 (orange): ServerStateMachine Stop() / WaitForTermination() from kStopping.
   Session::Respond() is only allowed while the Session is kActive.

@@ -57,6 +57,24 @@ else Cleanup fails
 	Registry -> Registry: Quarantine client; retain total and UID reservations
 	note right of Registry
 		Quarantined reservations reduce the global and per-UID capacity for connections.
+		The client ID is not reused while quarantined.
+	end note
+	loop up to kMaxDisconnectCleanupRetries, while cleanup fails
+		Registry -> Session: TryScheduleCleanupRetry() [after registry lock release]
+		Session -> Executor: **TrySubmitCleanup(job)**
+		Executor -> Session: RunCleanup()
+		Session -> Cleanup: **cleanup(client_id)**
+		Cleanup --> Session: Result
+		Session -> Registry: **OnCleanupFinished(result)**
+	end
+	alt A retry succeeds
+		Registry -> Registry: Release total and UID capacity reservations
+	else Retries exhausted or retry cannot be submitted
+		Registry -> Registry: Keep client quarantined; log error with client_id, uid and quarantined count
+	end
+	note right of Registry
+		Retries are not counted as pending disconnects, so WaitForAllConnectionsClosed()
+		waits only for the first cleanup attempt of each detached connection.
 	end note
 end
 

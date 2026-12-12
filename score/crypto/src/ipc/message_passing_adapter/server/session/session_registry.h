@@ -80,14 +80,23 @@ class SessionRegistry final
     /// @brief Disables admission of new authorized connections.
     void StopAcceptConnections() noexcept;
     /// @brief Waits until all pending disconnect cleanup callbacks finish.
+    /// @details Waits for the first cleanup attempt of every detached connection; cleanup retries of
+    /// quarantined clients are not waited for.
     void WaitForAllConnectionsClosed() noexcept;
+
+    /// @brief Counts quarantined clients.
+    /// @details A client is quarantined from its first failed disconnect cleanup until a retry succeeds. Its
+    /// client ID is not reused and its global and per-UID capacity reservations are retained meanwhile.
+    /// @return Number of quarantined clients, including clients with a cleanup retry scheduled or running.
+    std::size_t GetQuarantinedConnectionCount() const noexcept;
 
   private:
     enum class ClientLifecycleState : std::uint8_t
     {
         kConnectionActive,       ///< Connection is active and consumes UID/global capacity.
-        kCleanupPending,         ///< Detached session is draining or running cleanup.
-        kConnectionQuarantined,  ///< Cleanup failed; its capacity reservation is retained.
+        kCleanupPending,         ///< Detached session is draining or running its first cleanup attempt.
+        kCleanupRetryPending,    ///< Cleanup failed; a retry is scheduled or running. Reservation is retained.
+        kConnectionQuarantined,  ///< Cleanup failed and is not retried further; its reservation is retained.
     };
 
     /// Per-client UID reservation and lifecycle state.
@@ -95,6 +104,8 @@ class SessionRegistry final
     {
         uid_t uid{0U};  ///< UID charged for this client's connection reservation.
         ClientLifecycleState lifecycle{ClientLifecycleState::kConnectionActive};  ///< Reservation lifecycle.
+        std::shared_ptr<detail::Session> session{};  ///< Session used to retry a failed disconnect cleanup.
+        std::uint32_t cleanup_retries{0U};           ///< Cleanup retries scheduled after the first failure.
     };
     using ClientStateMap = std::unordered_map<ClientId, ClientState>;
     using ConnectionMap =
@@ -164,10 +175,14 @@ class SessionRegistry final
     /// @param lock Registry lock held by the caller.
     /// @param client_id ID of the new session.
     /// @param uid Peer UID charged for this session.
+    /// @param session Session retained for cleanup retries.
     /// @return The inserted state iterator, or an error for duplicates or insertion failure.
     /// @details Needs to be undone, if the later registration of the connection fails.
     score::crypto::Expected<ClientStateMap::iterator, score::crypto::daemon::common::DaemonErrorCode>
-    RegisterClientState(std::lock_guard<std::mutex>& lock, ClientId client_id, uid_t uid) noexcept;
+    RegisterClientState(std::lock_guard<std::mutex>& lock,
+                        ClientId client_id,
+                        uid_t uid,
+                        const std::shared_ptr<detail::Session>& session) noexcept;
 
     /// @brief Increments the reserved connection count for a UID.
     /// @param lock Registry lock held by the caller.
@@ -188,6 +203,26 @@ class SessionRegistry final
     /// @param client_id Session whose cleanup completed.
     /// @param cleanup_succeeded Whether the disconnect cleanup callback succeeded.
     void OnCleanupFinished(ClientId client_id, bool cleanup_succeeded) noexcept;
+
+    /// @brief Releases the client ID and its global and per-UID capacity reservations.
+    /// @param lock Registry lock held by the caller.
+    /// @param client_iterator Client whose cleanup succeeded; erased on success.
+    /// @param released_session Receives the retained session, so that it is destroyed after the lock is released.
+    /// @return True when released, false when no UID reservation exists and the client state is left unchanged.
+    bool ReleaseClientReservation(const std::lock_guard<std::mutex>& lock,
+                                  ClientStateMap::iterator client_iterator,
+                                  std::shared_ptr<detail::Session>& released_session) noexcept;
+
+    /// @brief Submits a cleanup retry and keeps the client quarantined if the retry cannot be submitted.
+    /// @param client_id Quarantined client whose cleanup is retried.
+    /// @param session Session of the client.
+    /// @note Must be called without the registry lock held.
+    void ScheduleCleanupRetry(ClientId client_id, const std::shared_ptr<detail::Session>& session) noexcept;
+
+    /// @brief Counts quarantined clients while the registry lock is already held.
+    /// @param lock Registry lock held by the caller.
+    /// @return Number of clients in kCleanupRetryPending or kConnectionQuarantined.
+    std::size_t CountQuarantinedConnections(const std::lock_guard<std::mutex>& lock) const noexcept;
 
     mutable std::mutex m_mutex;
     std::condition_variable m_all_connections_cleaned_up;

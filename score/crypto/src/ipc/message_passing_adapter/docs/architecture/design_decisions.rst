@@ -255,3 +255,85 @@ chains, reporting initialization failures before listening starts, and
 supporting a stopped-to-started lifecycle would also require additional
 orchestration. The custom executor keeps these admission and lifecycle policies
 together, at the cost of owning their synchronization.
+
+
+.. dec_rec:: Bounded Recovery of Quarantined Connections
+  :id: dec_rec__crypto__ipc_quarantine_recovery
+  :version: 1
+  :status: proposed
+  :context: doc__crypto_crypto_architecture
+  :decision: Retry a failed disconnect cleanup a bounded number of times on the cleanup executor, and release a quarantined client ID and its capacity reservations only after a retry succeeds.
+  :affects: comp__ipc_message_passing_adapter
+
+Quarantine and Recovery after Failed Disconnect Cleanup
+*******************************************************
+
+Context
+^^^^^^^
+
+When the disconnect cleanup of a client fails, its daemon-side resources (data
+nodes, key and certificate references) may still exist. The registry therefore
+quarantines the client: its ``ClientId`` is not reused, so a new connection
+cannot inherit the leftovers, and its global and per-UID capacity reservations
+are retained. Without recovery, every failed cleanup permanently reduces the
+connection capacity of the daemon, and repeated failures can exhaust it.
+
+The cleanup steps are safe to repeat: ``deleteClientNodes`` is called with
+``ignoreMissing`` and removes only what is still indexed for the client, and the
+key and certificate ``CleanupClient`` functions only release references the
+client still holds. A failed attempt can leave partial state that a later
+attempt removes.
+
+Decision
+^^^^^^^^
+
+* A failed cleanup moves the client to ``kCleanupRetryPending`` and submits a
+  new cleanup job through ``Session::TryScheduleCleanupRetry``. The job runs on
+  the work-item executor like the first attempt; only its submission happens on
+  the reporting thread, after the registry lock is released.
+* At most ``kMaxDisconnectCleanupRetries`` retries are made. A retry is
+  submitted only after the previous attempt has finished, so a client has at
+  most one cleanup job queued or running and the cleanup queue capacity stays
+  sufficient. There is no time-based backoff, because the executor has no
+  delayed submission; a retry is queued behind the cleanup jobs already waiting.
+* The client ID and its reservations are released only when an attempt
+  succeeds, through the same path as a first successful cleanup.
+* When the retries are exhausted or a retry cannot be submitted (for example
+  while the executor is stopping), the client stays ``kConnectionQuarantined``
+  and an error is logged once with the client ID, UID and quarantined count.
+* A cleanup that succeeds but finds no UID reservation is an internal
+  accounting inconsistency that a retry cannot repair. The client stays
+  quarantined without retry and an error is logged.
+* Only the first cleanup attempt of a detached connection counts as a pending
+  disconnect. ``WaitForAllConnectionsClosed`` does not wait for retries, and a
+  retry result never changes the pending-disconnect count.
+* ``SessionRegistry::GetQuarantinedConnectionCount`` reports the number of
+  quarantined clients, including those with a retry in flight.
+
+Consequences
+^^^^^^^^^^^^
+
+Transient cleanup failures and partially completed cleanups no longer reduce
+the connection capacity permanently. Persistent failures still do, bounded by
+the number of distinct clients whose cleanup keeps failing, and remain visible
+in the log and through the quarantined count. Shutdown is not delayed by
+retries; retries already submitted run to completion before the executor joins.
+
+Alternatives Considered
+^^^^^^^^^^^^^^^^^^^^^^^
+
+Release the reservation without successful cleanup
+--------------------------------------------------
+
+Releasing the client ID and capacity after a failed cleanup restores capacity
+immediately, but leftovers of the failed cleanup could be inherited by a later
+connection that receives the same ``ClientId`` after the generation wraps. This
+weakens the isolation between clients and is not acceptable.
+
+Unbounded or time-based retries
+-------------------------------
+
+Retrying until success can keep a worker busy indefinitely on a persistent
+failure. Time-based backoff would need a timer or delayed submission in the
+executor, which it does not provide. A small fixed retry budget covers
+transient failures and partial cleanups without additional infrastructure.

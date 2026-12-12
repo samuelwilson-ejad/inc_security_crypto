@@ -18,6 +18,7 @@
 
 #include "score/mw/log/logging.h"
 
+#include <algorithm>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -100,7 +101,7 @@ SessionRegistry::TryReserveClient(std::lock_guard<std::mutex>& lock,
     }
     const auto connection_iterator = connection_result.value();
 
-    auto client_state_result = RegisterClientState(lock, client_id.value(), uid);
+    auto client_state_result = RegisterClientState(lock, client_id.value(), uid, *session_result);
     if (!client_state_result.has_value())
     {
         m_connections.erase(connection_iterator);
@@ -192,13 +193,14 @@ SessionRegistry::RegisterConnection(std::lock_guard<std::mutex>& lock,
 score::crypto::Expected<SessionRegistry::ClientStateMap::iterator, score::crypto::daemon::common::DaemonErrorCode>
 SessionRegistry::RegisterClientState(std::lock_guard<std::mutex>& lock,
                                      const ClientId client_id,
-                                     const uid_t uid) noexcept
+                                     const uid_t uid,
+                                     const std::shared_ptr<detail::Session>& session) noexcept
 {
     static_cast<void>(lock);
     try
     {
-        const auto client_result =
-            m_client_states.try_emplace(client_id, ClientState{uid, ClientLifecycleState::kConnectionActive});
+        const auto client_result = m_client_states.try_emplace(
+            client_id, ClientState{uid, ClientLifecycleState::kConnectionActive, session, 0U});
         if (!client_result.second)
         {
             score::mw::log::LogError() << "[MESSAGE_PASSING_SERVER] Duplicate generated client_id=" << client_id;
@@ -375,54 +377,150 @@ void SessionRegistry::WaitForAllConnectionsClosed() noexcept
     });
 }
 
+std::size_t SessionRegistry::GetQuarantinedConnectionCount() const noexcept
+{
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    return CountQuarantinedConnections(lock);
+}
+
+std::size_t SessionRegistry::CountQuarantinedConnections(const std::lock_guard<std::mutex>& lock) const noexcept
+{
+    static_cast<void>(lock);
+    return static_cast<std::size_t>(
+        std::count_if(m_client_states.cbegin(), m_client_states.cend(), [](const auto& client_state) {
+            return (client_state.second.lifecycle == ClientLifecycleState::kCleanupRetryPending) ||
+                   (client_state.second.lifecycle == ClientLifecycleState::kConnectionQuarantined);
+        }));
+}
+
 void SessionRegistry::OnCleanupFinished(const ClientId client_id, const bool cleanup_succeeded) noexcept
 {
+    // Declared before the lock, so that a released session is destroyed after the registry lock is released.
+    std::shared_ptr<detail::Session> released_session{};
+    std::shared_ptr<detail::Session> retry_session{};
     bool all_cleaned_up{false};
     {
         const std::lock_guard<std::mutex> lock(m_mutex);
 
         const auto iterator = m_client_states.find(client_id);
-        if ((iterator == m_client_states.end()) ||
-            (iterator->second.lifecycle != ClientLifecycleState::kCleanupPending))
+        if (iterator == m_client_states.end())
         {
             return;
         }
-        if (!cleanup_succeeded)
+        // Only the first cleanup attempt is counted in m_pending_disconnect_count; retries are not.
+        const bool first_attempt = (iterator->second.lifecycle == ClientLifecycleState::kCleanupPending);
+        if (!first_attempt && (iterator->second.lifecycle != ClientLifecycleState::kCleanupRetryPending))
         {
-            iterator->second.lifecycle = ClientLifecycleState::kConnectionQuarantined;
+            return;
         }
-        else
+        const uid_t uid = iterator->second.uid;
+        const std::uint32_t retries = iterator->second.cleanup_retries;
+
+        if (cleanup_succeeded)
         {
-            const auto uid_reservation = m_reserved_connections_by_uid.find(iterator->second.uid);
-            if ((uid_reservation == m_reserved_connections_by_uid.end()) || (uid_reservation->second == 0U))
+            if (ReleaseClientReservation(lock, iterator, released_session))
             {
-                score::mw::log::LogError() << "Cleanup completion found no UID reservation for client_id=" << client_id;
-                iterator->second.lifecycle = ClientLifecycleState::kConnectionQuarantined;
+                if (!first_attempt)
+                {
+                    score::mw::log::LogInfo()
+                        << "[MESSAGE_PASSING_SERVER] Disconnect cleanup retry " << retries
+                        << " succeeded; released quarantined client_id=" << client_id << ", uid=" << uid
+                        << " (quarantined=" << CountQuarantinedConnections(lock) << ")";
+                }
             }
             else
             {
-                m_client_states.erase(iterator);
-                --uid_reservation->second;
-                if (uid_reservation->second == 0U)
-                {
-                    m_reserved_connections_by_uid.erase(uid_reservation);
-                }
+                // Internal accounting inconsistency: retrying the cleanup cannot repair it. The client's resources
+                // are cleaned up, but its reservation stays quarantined so that the accounting cannot underflow.
+                iterator->second.lifecycle = ClientLifecycleState::kConnectionQuarantined;
+                score::mw::log::LogError()
+                    << "[MESSAGE_PASSING_SERVER] Cleanup completion found no UID reservation for client_id="
+                    << client_id << ", uid=" << uid
+                    << "; client stays quarantined without retry (quarantined=" << CountQuarantinedConnections(lock)
+                    << ")";
             }
         }
-
-        if (m_pending_disconnect_count > 0U)
+        else if ((retries < ipc::kMaxDisconnectCleanupRetries) && (iterator->second.session != nullptr))
         {
-            --m_pending_disconnect_count;
+            ++iterator->second.cleanup_retries;
+            iterator->second.lifecycle = ClientLifecycleState::kCleanupRetryPending;
+            retry_session = iterator->second.session;
+            score::mw::log::LogWarn() << "[MESSAGE_PASSING_SERVER] Disconnect cleanup failed; quarantined client_id="
+                                      << client_id << ", uid=" << uid << ", scheduling retry "
+                                      << iterator->second.cleanup_retries << " of " << ipc::kMaxDisconnectCleanupRetries
+                                      << " (quarantined=" << CountQuarantinedConnections(lock) << ")";
         }
-        if (m_pending_disconnect_count == 0U)
+        else
         {
-            all_cleaned_up = true;
+            iterator->second.lifecycle = ClientLifecycleState::kConnectionQuarantined;
+            score::mw::log::LogError() << "[MESSAGE_PASSING_SERVER] Disconnect cleanup failed after " << retries
+                                       << " retries; client_id=" << client_id << ", uid=" << uid
+                                       << " stays quarantined and retains its capacity reservation (quarantined="
+                                       << CountQuarantinedConnections(lock) << ")";
+        }
+
+        if (first_attempt)
+        {
+            if (m_pending_disconnect_count > 0U)
+            {
+                --m_pending_disconnect_count;
+            }
+            all_cleaned_up = (m_pending_disconnect_count == 0U);
         }
     }
     if (all_cleaned_up)
     {
         m_all_connections_cleaned_up.notify_all();
     }
+    if (retry_session != nullptr)
+    {
+        ScheduleCleanupRetry(client_id, retry_session);
+    }
+}
+
+bool SessionRegistry::ReleaseClientReservation(const std::lock_guard<std::mutex>& lock,
+                                               const ClientStateMap::iterator client_iterator,
+                                               std::shared_ptr<detail::Session>& released_session) noexcept
+{
+    static_cast<void>(lock);
+    const auto uid_reservation = m_reserved_connections_by_uid.find(client_iterator->second.uid);
+    if ((uid_reservation == m_reserved_connections_by_uid.end()) || (uid_reservation->second == 0U))
+    {
+        return false;
+    }
+    released_session = std::move(client_iterator->second.session);
+    m_client_states.erase(client_iterator);
+    --uid_reservation->second;
+    if (uid_reservation->second == 0U)
+    {
+        m_reserved_connections_by_uid.erase(uid_reservation);
+    }
+    return true;
+}
+
+void SessionRegistry::ScheduleCleanupRetry(const ClientId client_id,
+                                           const std::shared_ptr<detail::Session>& session) noexcept
+{
+    // The retry runs as a cleanup job on the work-item executor; only its submission happens on this thread.
+    const auto retry_result = session->TryScheduleCleanupRetry();
+    if (retry_result.has_value())
+    {
+        return;
+    }
+
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    const auto iterator = m_client_states.find(client_id);
+    if ((iterator == m_client_states.end()) ||
+        (iterator->second.lifecycle != ClientLifecycleState::kCleanupRetryPending))
+    {
+        return;
+    }
+    iterator->second.lifecycle = ClientLifecycleState::kConnectionQuarantined;
+    score::mw::log::LogError() << "[MESSAGE_PASSING_SERVER] Failed to schedule disconnect cleanup retry (error="
+                               << static_cast<int>(retry_result.error()) << "); client_id=" << client_id
+                               << ", uid=" << iterator->second.uid
+                               << " stays quarantined and retains its capacity reservation (quarantined="
+                               << CountQuarantinedConnections(lock) << ")";
 }
 
 }  // namespace score::crypto::ipc::message_passing
