@@ -98,6 +98,11 @@ Replacing a certificate also invalidates its associated CRL. Persistent CRL
 updates use the separate refresh path described in
 :ref:`Importing a CRL <cert_management_import_crl>`.
 
+A client cannot write a slot that a trust store lists as an exclusive member:
+``CheckWriteAccess`` refuses the certificate store, clear, CRL import and CRL
+delete with ``kAccessDenied``, whatever the slot's writer UIDs. Only the trust
+store writes that slot.
+
 .. uml:: uc_certificate_slot_update.puml
 
 .. _cert_management_import_crl:

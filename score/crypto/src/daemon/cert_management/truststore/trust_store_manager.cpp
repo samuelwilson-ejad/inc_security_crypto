@@ -52,6 +52,9 @@ score::crypto::Expected<std::monostate, Error> TrustStoreManager::Load(const std
     m_app_resource_map.clear();
     m_slot_memberships.clear();
     m_client_ref_counts.clear();
+    // Slots that only their trust store writes. A store that is not valid still reserves its exclusive
+    // members, so a configuration error never opens them to client writes.
+    std::vector<CertSlotHandle> exclusive_slots;
     for (const auto& config : configs)
     {
         const TrustStoreId id = static_cast<TrustStoreId>(m_stores.size());
@@ -78,7 +81,25 @@ score::crypto::Expected<std::monostate, Error> TrustStoreManager::Load(const std
             {
                 stores.push_back(id);
             }
+            if (member.kind == TrustStoreMemberKind::kExclusiveMutable)
+            {
+                exclusive_slots.push_back(slot.value());
+                // Writer UIDs on an exclusive member slot grant nothing, because client writes to it are
+                // refused. They are reported so that the integrator removes them.
+                const auto slot_config = registry->GetConfig(slot.value());
+                if (slot_config.has_value() && !slot_config.value().get().access_policy.allowed_write_uids.empty())
+                {
+                    score::mw::log::LogWarn()
+                        << kLogPrefix << "Trust store " << config.store_name << " lists exclusive member "
+                        << member.slot_name << ", whose slot configuration has writer UIDs; client writes to it"
+                        << " are refused and only the trust store writes it";
+                }
+            }
         }
+    }
+    if (registry)
+    {
+        registry->SetTrustStoreExclusiveSlots(exclusive_slots);
     }
     return std::monostate{};
 }

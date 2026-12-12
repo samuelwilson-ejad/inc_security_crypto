@@ -35,7 +35,7 @@ Executor -> Service : UpdateSlot(slot, client, cert)
 Service -> SlotManager : StoreCertificate(slot, client, cert)
 SlotManager -> Registry : CheckWriteAccess(slot, client)
 
-alt write denied
+alt write denied (no writer UID, or exclusive trust-store member)
   SlotManager --> Service : access error
   Service --> Executor : error
   Executor --> Context : error response

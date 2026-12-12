@@ -107,6 +107,9 @@ Security Impact
   check on the trust store policy, independent of the member slot's
   write policy, and are dispatched through the ``CERT:TRUST_STORE`` context
   handler.
+* A slot that a trust store lists as an exclusive member is written only by
+  that trust store: ``CertSlotRegistry::CheckWriteAccess`` refuses every client
+  write to it, whatever the slot's ``allowed_write_uids``.
 
 Safety Impact
 -------------

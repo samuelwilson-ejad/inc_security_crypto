@@ -247,10 +247,10 @@ class CertSlotManagerTest : public ::testing::Test
         slot.slot_name = "test/slot";
         slot.storage_backend = std::string{kBackend};
         slot.access_policy.allowed_write_uids = {0U};
-        auto registry = std::make_shared<cert::CertSlotRegistry>();
-        m_slot = registry->RegisterSlot(slot);
+        m_registry = std::make_shared<cert::CertSlotRegistry>();
+        m_slot = m_registry->RegisterSlot(slot);
         m_manager = std::make_shared<cert::CertSlotManager>(
-            registry, std::make_shared<cert::SlotHandlerFactory>(provider_manager));
+            m_registry, std::make_shared<cert::SlotHandlerFactory>(provider_manager));
 
         Backend().certificate = MakeCertificate("CN=initial");
     }
@@ -268,6 +268,7 @@ class CertSlotManagerTest : public ::testing::Test
     }
 
     std::shared_ptr<FakeProvider> m_provider;
+    cert::CertSlotRegistry::Sptr m_registry;
     cert::CertSlotHandle m_slot;
     std::shared_ptr<cert::CertSlotManager> m_manager;
 };
@@ -359,6 +360,78 @@ TEST_F(CertSlotManagerTest, StoreCrl_KeepsTheCertificateRevision)
     ASSERT_TRUE(m_manager->StoreCrl(m_slot, kClient, MakeCrl(), revision).has_value());
 
     EXPECT_EQ(CurrentRevision(), revision);
+}
+
+// A trust-store exclusive slot refuses every client write, although the client's UID is a writer of the slot.
+// The refused writes do not reach the backend, report no possible content change and keep the revision.
+TEST_F(CertSlotManagerTest, ClientWrites_ToTrustStoreExclusiveSlot_AreDeniedWhateverTheWriterUids)
+{
+    m_registry->SetTrustStoreExclusiveSlots({m_slot});
+    Backend().crl = MakeCrl();
+    const auto revision = CurrentRevision();
+
+    bool content_may_have_changed{false};
+    const auto stored =
+        m_manager->StoreCertificate(m_slot, kClient, *MakeCertificate("CN=replacement"), &content_may_have_changed);
+    ASSERT_FALSE(stored.has_value());
+    EXPECT_EQ(stored.error(), Error::kAccessDenied);
+    EXPECT_FALSE(content_may_have_changed);
+
+    const auto cleared = m_manager->ClearSlot(m_slot, kClient, &content_may_have_changed);
+    ASSERT_FALSE(cleared.has_value());
+    EXPECT_EQ(cleared.error(), Error::kAccessDenied);
+    EXPECT_FALSE(content_may_have_changed);
+
+    const auto crl_stored = m_manager->StoreCrl(m_slot, kClient, MakeCrl(), revision, &content_may_have_changed);
+    ASSERT_FALSE(crl_stored.has_value());
+    EXPECT_EQ(crl_stored.error(), Error::kAccessDenied);
+    EXPECT_FALSE(content_may_have_changed);
+
+    const auto crl_cleared = m_manager->ClearCrl(m_slot, kClient, &content_may_have_changed);
+    ASSERT_FALSE(crl_cleared.has_value());
+    EXPECT_EQ(crl_cleared.error(), Error::kAccessDenied);
+    EXPECT_FALSE(content_may_have_changed);
+
+    ASSERT_NE(Backend().certificate, nullptr);
+    EXPECT_EQ(Backend().certificate->GetSubject(), "CN=initial");
+    EXPECT_TRUE(Backend().crl.has_value());
+    EXPECT_EQ(CurrentRevision(), revision);
+}
+
+// Reads of a trust-store exclusive slot stay open to clients.
+TEST_F(CertSlotManagerTest, ClientReads_OfTrustStoreExclusiveSlot_AreAllowed)
+{
+    m_registry->SetTrustStoreExclusiveSlots({m_slot});
+
+    const auto read = m_manager->LoadCertificate(m_slot, kClient);
+    ASSERT_TRUE(read.has_value());
+    EXPECT_EQ(read.value()->GetSubject(), "CN=initial");
+    EXPECT_TRUE(m_manager->GetSlotInfo(m_slot, kClient).has_value());
+}
+
+// The trust store still writes its exclusive slot, through the trust-store seam.
+TEST_F(CertSlotManagerTest, TrustStoreSeam_WritesTrustStoreExclusiveSlot)
+{
+    m_registry->SetTrustStoreExclusiveSlots({m_slot});
+
+    const auto handler = m_manager->GetTrustStoreCertSlotHandler(m_slot);
+    ASSERT_TRUE(handler.has_value());
+    ASSERT_TRUE(handler.value()->StoreCertificate(*MakeCertificate("CN=trust-store")).has_value());
+
+    ASSERT_NE(Backend().certificate, nullptr);
+    EXPECT_EQ(Backend().certificate->GetSubject(), "CN=trust-store");
+}
+
+// Each call replaces the exclusive slots of the previous one, and invalid handles are ignored.
+TEST_F(CertSlotManagerTest, SetTrustStoreExclusiveSlots_ReplacesThePreviousSet)
+{
+    m_registry->SetTrustStoreExclusiveSlots({m_slot, cert::CertSlotHandle{}});
+    EXPECT_TRUE(m_registry->IsTrustStoreExclusiveSlot(m_slot));
+    EXPECT_FALSE(m_registry->IsTrustStoreExclusiveSlot(cert::CertSlotHandle{}));
+
+    m_registry->SetTrustStoreExclusiveSlots({});
+    EXPECT_FALSE(m_registry->IsTrustStoreExclusiveSlot(m_slot));
+    EXPECT_TRUE(m_manager->StoreCertificate(m_slot, kClient, *MakeCertificate("CN=replacement")).has_value());
 }
 
 // A CRL read that overlaps a CRL cache invalidation is returned but not cached.

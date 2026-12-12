@@ -31,10 +31,12 @@ struct AccessPolicy
     /// CERT_CLEAR, TRUST_STORE_ADD_CERT, TRUST_STORE_REMOVE_CERT).
     ///
     /// Mutation authorization is explicit and default-deny: an empty list
-    /// grants no write permission. Trust-store-owned exclusive slots must be
-    /// configured with an empty list — see the "Mutation Default-Deny with
-    /// Explicit Writer UID" design decision (design_decisions.rst) for why,
-    /// and the TODO in CertSlotRegistry::CheckWriteAccess for enforcement status.
+    /// grants no write permission. On a slot that a trust store lists as a
+    /// kExclusiveMutable member this list grants nothing: only the trust store
+    /// writes that slot, and CertSlotRegistry::CheckWriteAccess refuses every
+    /// client write to it. TrustStoreManager::Load reports such a slot in the
+    /// log when its list is not empty. See the "Mutation Default-Deny with
+    /// Explicit Writer UID" design decision (design_decisions.rst).
     std::vector<uint32_t> allowed_write_uids;
 };
 

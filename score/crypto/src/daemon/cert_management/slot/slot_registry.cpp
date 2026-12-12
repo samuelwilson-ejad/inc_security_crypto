@@ -100,17 +100,26 @@ CertSlotRegistry::CheckWriteAccess(CertSlotHandle handle, data_manager::ClientId
 {
     if (!IsValidHandle(handle))
         return score::crypto::make_unexpected(score::crypto::daemon::common::DaemonErrorCode::kInvalidResourceId);
-    auto write_check = AccessPolicyEnforcer::CheckWritePermission(m_registry[handle.index], client_id);
-    if (!write_check.has_value())
-        return write_check;
+    // Only its trust store writes an exclusive member slot: the trust store checks its own write policy,
+    // keeps its caches current and serializes its writes. The slot's allowed_write_uids grant no client write.
+    if (IsTrustStoreExclusiveSlot(handle))
+        return score::crypto::make_unexpected(score::crypto::daemon::common::DaemonErrorCode::kAccessDenied);
+    return AccessPolicyEnforcer::CheckWritePermission(m_registry[handle.index], client_id);
+}
 
-    // TODO(cert-slot-mgr): exclusive-slot guard — return kAccessDenied when the slot
-    // is a kExclusiveMutable member of any trust store. Requires a membership query
-    // callback to avoid a circular dependency with TrustStoreManager. Until this
-    // lands, correctness relies on a configuration invariant documented on
-    // AccessPolicy::allowed_write_uids (access_policy.hpp) and in design_decisions.rst.
+void CertSlotRegistry::SetTrustStoreExclusiveSlots(const std::vector<CertSlotHandle>& slots)
+{
+    m_trust_store_exclusive_slots.clear();
+    for (const auto slot : slots)
+    {
+        if (IsValidHandle(slot))
+            m_trust_store_exclusive_slots.insert(slot.index);
+    }
+}
 
-    return std::monostate{};
+bool CertSlotRegistry::IsTrustStoreExclusiveSlot(CertSlotHandle handle) const
+{
+    return m_trust_store_exclusive_slots.count(handle.index) != 0U;
 }
 
 score::crypto::Expected<std::monostate, score::crypto::daemon::common::DaemonErrorCode>

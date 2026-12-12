@@ -24,6 +24,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <variant>
 #include <vector>
 
@@ -36,10 +37,11 @@ namespace score::crypto::daemon::cert_management
 /// Per-connection CertSlotDataNodes hold only a lightweight CertSlotHandle
 /// referencing entries in this registry.
 ///
-/// Thread safety: register slots and application resource mappings before
-/// concurrent request handling begins. The slot table and both indexes are
-/// immutable afterward, so lock-free lookups may run concurrently. Registration
-/// must not overlap any other call on this registry.
+/// Thread safety: register slots, application resource mappings and the
+/// trust-store exclusive slots before concurrent request handling begins. The
+/// slot table, both indexes and the exclusive-slot set are immutable afterward,
+/// so lock-free lookups may run concurrently. Registration must not overlap any
+/// other call on this registry.
 class CertSlotRegistry : public std::enable_shared_from_this<CertSlotRegistry>
 {
   public:
@@ -104,13 +106,32 @@ class CertSlotRegistry : public std::enable_shared_from_this<CertSlotRegistry>
     [[nodiscard]] bool IsValidHandle(CertSlotHandle handle) const noexcept;
 
     /// @brief Check that a client may write a slot.
+    ///
+    /// A trust-store exclusive slot (see SetTrustStoreExclusiveSlots()) is refused for every client,
+    /// whatever its allowed_write_uids. Its trust store writes it through CertSlotManager's trust-store
+    /// seam, which does not call this check.
     /// @param handle    Handle of the slot to write.
     /// @param client_id Client requesting the write.
-    /// @return Success; kInvalidResourceId for an unknown handle; or the access-policy error when the
-    ///         client has no write permission.
+    /// @return Success; kInvalidResourceId for an unknown handle; kAccessDenied for a trust-store
+    ///         exclusive slot; or the access-policy error when the client has no write permission.
     /// @note Lock-free read; call only after slot registration is complete.
     [[nodiscard]] score::crypto::Expected<std::monostate, score::crypto::daemon::common::DaemonErrorCode>
     CheckWriteAccess(CertSlotHandle handle, data_manager::ClientId client_id) const;
+
+    /// @brief Reserve slots for writes by their trust store.
+    ///
+    /// Called at startup by TrustStoreManager::Load() with every slot that a trust store lists as a
+    /// kExclusiveMutable member. CheckWriteAccess() then refuses client writes to these slots.
+    /// Each call replaces the set of an earlier call.
+    /// @param slots Handles of the trust-store exclusive slots; invalid handles are ignored.
+    /// @note Startup only; must not overlap any other call on this registry.
+    void SetTrustStoreExclusiveSlots(const std::vector<CertSlotHandle>& slots);
+
+    /// @brief Check whether a slot is reserved for writes by its trust store.
+    /// @param handle Handle of the slot to inspect.
+    /// @return true if a trust store lists the slot as a kExclusiveMutable member; false otherwise.
+    /// @note Lock-free read; call only after trust stores are loaded.
+    [[nodiscard]] bool IsTrustStoreExclusiveSlot(CertSlotHandle handle) const;
 
     /// @brief Check that a client may read a slot.
     /// @param handle    Handle of the slot to read.
@@ -167,6 +188,9 @@ class CertSlotRegistry : public std::enable_shared_from_this<CertSlotRegistry>
     /// Per-UID app resource map: uid → { app_resource_id → slot_name }.
     /// Populated at startup by RegisterAppResource(); read-only after that.
     std::unordered_map<uint32_t, std::unordered_map<std::string, std::string>> m_app_resource_map;
+    /// Indices of the slots that only their trust store writes. Set at startup by
+    /// SetTrustStoreExclusiveSlots(); read-only after that.
+    std::unordered_set<uint32_t> m_trust_store_exclusive_slots;
 
     static constexpr std::string_view kLogPrefix = "[CERT_SLOT_REGISTRY] ";
 };

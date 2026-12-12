@@ -2392,4 +2392,171 @@ TEST_F(TrustStoreManagerTest, ConcurrentReads_DuringSlotUpdates_ObserveCompleteA
     EXPECT_EQ((*final_anchors)[0]->GetSubject(), last_expected);
 }
 
+// ---------------------------------------------------------------------------
+// Exclusive member slots are written only by their trust store. Writer UIDs on
+// such a slot grant no client write; the trust store's own writes still work.
+// ---------------------------------------------------------------------------
+
+TEST_F(TrustStoreManagerTest, ExclusiveMemberWithWriterUid_RefusesClientWritesAndAcceptsTrustStoreWrites)
+{
+    RecordProperty("PartiallyVerifies",
+                   "comp_req__crypto_cert_mgmt__access_control, comp_req__crypto_cert_mgmt__trust_stores");
+    RecordProperty("Description",
+                   "Refuses client writes to an exclusive trust-store member slot that lists the client as a writer, "
+                   "and keeps the trust store's own writes to that slot working.");
+    RecordProperty("TestType", "requirements-based");
+    RecordProperty("DerivationTechnique", "requirements-analysis");
+
+    // Misconfiguration under test: the exclusive member slot lists the client's UID as a writer.
+    auto slot_config = MakeSlotConfig("excl-anchor", m_empty_slot_kv);
+    slot_config.access_policy.allowed_write_uids = {0U};
+    auto registry = std::make_shared<cert::CertSlotRegistry>();
+    const auto slot = registry->RegisterSlot(slot_config);
+
+    cert::TrustStoreConfig ts_cfg;
+    ts_cfg.store_name = "mutable-store";
+    ts_cfg.access_policy.allowed_write_uids = {0U};
+    ts_cfg.members.push_back(
+        cert::TrustStoreMemberConfig{"excl-anchor", cert::TrustStoreMemberKind::kExclusiveMutable});
+
+    auto slot_manager = MakeSlotManager(registry);
+    cert::TrustStoreManager manager;
+    ASSERT_TRUE(manager.Load({ts_cfg}, registry, slot_manager).has_value());
+    const auto ts_handle = manager.ResolveByName("mutable-store").value();
+    EXPECT_TRUE(registry->IsTrustStoreExclusiveSlot(slot));
+
+    const auto cert = ParseCert(m_root_cert);
+    ASSERT_NE(cert, nullptr);
+    const cert::CrlData crl{std::vector<std::uint8_t>{0xD0U, 0xD1U, 0xD2U}, score::crypto::FormatType::kDer};
+
+    // Every client write path into the slot is refused: certificate store, clear, CRL store, CRL delete.
+    const auto stored = slot_manager->StoreCertificate(slot, kClientA, *cert);
+    ASSERT_FALSE(stored.has_value());
+    EXPECT_EQ(stored.error(), Error::kAccessDenied);
+    const auto cleared = slot_manager->ClearSlot(slot, kClientA);
+    ASSERT_FALSE(cleared.has_value());
+    EXPECT_EQ(cleared.error(), Error::kAccessDenied);
+    const auto crl_stored =
+        slot_manager->StoreCrl(slot, kClientA, crl, slot_manager->GetCertificateRevisionForTrustStore(slot));
+    ASSERT_FALSE(crl_stored.has_value());
+    EXPECT_EQ(crl_stored.error(), Error::kAccessDenied);
+    const auto crl_cleared = slot_manager->ClearCrl(slot, kClientA);
+    ASSERT_FALSE(crl_cleared.has_value());
+    EXPECT_EQ(crl_cleared.error(), Error::kAccessDenied);
+
+    cert::FileBackedSlotHandler untouched{slot_config, m_parser};
+    const auto untouched_state = untouched.GetSlotState();
+    ASSERT_TRUE(untouched_state.has_value());
+    EXPECT_EQ(untouched_state.value(), score::crypto::CertificateSlotState::kEmpty);
+
+    // The trust store's own writes to the same slot still work.
+    ASSERT_TRUE(manager.AddMember(ts_handle, cert, kClientA).has_value());
+    const auto anchors = manager.GetStore(ts_handle)->GetAnchors();
+    ASSERT_TRUE(anchors.has_value());
+    ASSERT_EQ(anchors->size(), 1U);
+    EXPECT_EQ((*anchors)[0]->GetSubject(), kSubjectInitial);
+
+    const auto revision = slot_manager->GetCertificateRevisionForTrustStore(slot);
+    ASSERT_TRUE(manager.StoreCrlForMember(ts_handle, slot, crl, revision, kClientA).has_value());
+    ASSERT_TRUE(manager.ClearCrlForMember(ts_handle, slot, kClientA).has_value());
+
+    const auto fp_span = (*anchors)[0]->GetFingerprint();
+    const std::vector<std::uint8_t> fingerprint(fp_span.begin(), fp_span.end());
+    ASSERT_TRUE(manager.RemoveMember(ts_handle, fingerprint, kClientA).has_value());
+    cert::FileBackedSlotHandler removed{slot_config, m_parser};
+    const auto removed_state = removed.GetSlotState();
+    ASSERT_TRUE(removed_state.has_value());
+    EXPECT_EQ(removed_state.value(), score::crypto::CertificateSlotState::kEmpty);
+}
+
+// Shared-static and conditional-external members are written outside the trust store, so their slots keep
+// their own write policy.
+TEST_F(TrustStoreManagerTest, SharedAndConditionalMembers_KeepTheirSlotWritePolicy)
+{
+    auto shared_config = MakeSlotConfig("shared-anchor", m_root_slot_kv);
+    shared_config.access_policy.allowed_write_uids = {0U};
+    auto conditional_config = MakeSlotConfig("conditional-anchor", m_empty_slot_kv);
+    conditional_config.access_policy.allowed_write_uids = {0U};
+    auto registry = std::make_shared<cert::CertSlotRegistry>();
+    const auto shared_slot = registry->RegisterSlot(shared_config);
+    const auto conditional_slot = registry->RegisterSlot(conditional_config);
+
+    cert::TrustStoreConfig ts_cfg;
+    ts_cfg.store_name = "tls-roots";
+    ts_cfg.members.push_back(cert::TrustStoreMemberConfig{"shared-anchor", cert::TrustStoreMemberKind::kSharedStatic});
+    ts_cfg.members.push_back(
+        cert::TrustStoreMemberConfig{"conditional-anchor", cert::TrustStoreMemberKind::kConditionalExternal});
+
+    auto slot_manager = MakeSlotManager(registry);
+    cert::TrustStoreManager manager;
+    ASSERT_TRUE(manager.Load({ts_cfg}, registry, slot_manager).has_value());
+    EXPECT_FALSE(registry->IsTrustStoreExclusiveSlot(shared_slot));
+    EXPECT_FALSE(registry->IsTrustStoreExclusiveSlot(conditional_slot));
+
+    const auto cert = ParseCert(m_root_cert);
+    ASSERT_NE(cert, nullptr);
+    EXPECT_TRUE(slot_manager->StoreCertificate(shared_slot, kClientA, *cert).has_value());
+    EXPECT_TRUE(slot_manager->StoreCertificate(conditional_slot, kClientA, *cert).has_value());
+}
+
+// A store that is unavailable because of a configuration error still reserves its exclusive members, so the
+// error never opens them to client writes.
+TEST_F(TrustStoreManagerTest, InvalidStore_StillRefusesClientWritesToItsExclusiveMembers)
+{
+    auto slot_config = MakeSlotConfig("excl-anchor", m_empty_slot_kv);
+    slot_config.access_policy.allowed_write_uids = {0U};
+    auto registry = std::make_shared<cert::CertSlotRegistry>();
+    const auto slot = registry->RegisterSlot(slot_config);
+
+    cert::TrustStoreConfig ts_cfg;
+    ts_cfg.store_name = "mutable-store";
+    ts_cfg.access_policy.allowed_write_uids = {0U};
+    ts_cfg.members.push_back(
+        cert::TrustStoreMemberConfig{"excl-anchor", cert::TrustStoreMemberKind::kExclusiveMutable});
+    ts_cfg.members.push_back(cert::TrustStoreMemberConfig{"no-such-slot", cert::TrustStoreMemberKind::kSharedStatic});
+
+    auto slot_manager = MakeSlotManager(registry);
+    cert::TrustStoreManager manager;
+    ASSERT_TRUE(manager.Load({ts_cfg}, registry, slot_manager).has_value());
+    const auto ts_handle = manager.ResolveByName("mutable-store").value();
+    const auto bound = manager.AddRef(ts_handle, kClientA);
+    ASSERT_FALSE(bound.has_value());
+    EXPECT_EQ(bound.error(), Error::kTrustStoreInvalid);
+
+    const auto cert = ParseCert(m_root_cert);
+    ASSERT_NE(cert, nullptr);
+    const auto stored = slot_manager->StoreCertificate(slot, kClientA, *cert);
+    ASSERT_FALSE(stored.has_value());
+    EXPECT_EQ(stored.error(), Error::kAccessDenied);
+}
+
+// Loading a new configuration replaces the reserved slots: a slot that is no longer an exclusive member
+// follows its own write policy again.
+TEST_F(TrustStoreManagerTest, Reload_ReplacesTheReservedExclusiveSlots)
+{
+    auto slot_config = MakeSlotConfig("anchor", m_empty_slot_kv);
+    slot_config.access_policy.allowed_write_uids = {0U};
+    auto registry = std::make_shared<cert::CertSlotRegistry>();
+    const auto slot = registry->RegisterSlot(slot_config);
+
+    cert::TrustStoreConfig exclusive_cfg;
+    exclusive_cfg.store_name = "mutable-store";
+    exclusive_cfg.members.push_back(
+        cert::TrustStoreMemberConfig{"anchor", cert::TrustStoreMemberKind::kExclusiveMutable});
+    cert::TrustStoreConfig shared_cfg;
+    shared_cfg.store_name = "tls-roots";
+    shared_cfg.members.push_back(cert::TrustStoreMemberConfig{"anchor", cert::TrustStoreMemberKind::kSharedStatic});
+
+    auto slot_manager = MakeSlotManager(registry);
+    cert::TrustStoreManager manager;
+    ASSERT_TRUE(manager.Load({exclusive_cfg}, registry, slot_manager).has_value());
+    EXPECT_TRUE(registry->IsTrustStoreExclusiveSlot(slot));
+
+    ASSERT_TRUE(manager.Load({shared_cfg}, registry, slot_manager).has_value());
+    EXPECT_FALSE(registry->IsTrustStoreExclusiveSlot(slot));
+    const auto cert = ParseCert(m_root_cert);
+    ASSERT_NE(cert, nullptr);
+    EXPECT_TRUE(slot_manager->StoreCertificate(slot, kClientA, *cert).has_value());
+}
+
 }  // namespace

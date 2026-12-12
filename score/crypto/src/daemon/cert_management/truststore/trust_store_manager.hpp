@@ -102,14 +102,19 @@ class TrustStoreManager
     ///   - Resolves typed members (slot_name → CertSlotHandle via registry)
     ///   - Creates one TrustStoreHandler per store, which reads its member state from the descriptor
     ///   - Populates the m_slot_memberships reverse index
+    ///   - Reserves every kExclusiveMutable member slot in the registry
+    ///     (CertSlotRegistry::SetTrustStoreExclusiveSlots), so that only its trust store writes it;
+    ///     a reserved slot configured with writer UIDs is reported in the log
     ///   - Does NOT load cert content — a store is warmed when a client binds it (AddRef)
     ///
     /// A store whose members or persisted state cannot be used is still created but is not valid
     /// (TrustStoreHandler::IsValid()); it refuses to bind, resolve, and mutate, so a client gets an
-    /// error instead of a store with fewer members or default state.
+    /// error instead of a store with fewer members or default state. Its exclusive member slots are
+    /// still reserved.
     ///
     /// @param store_configs  Trust store configurations; the vector index becomes the TrustStoreId.
-    /// @param slot_registry  Registry used to resolve member slot names to CertSlotHandle.
+    /// @param slot_registry  Registry used to resolve member slot names to CertSlotHandle and to
+    ///                       reserve the exclusive member slots; it must not be in concurrent use.
     /// @param slot_manager   Provides per-slot handlers; if null, no slot I/O is possible.
     /// @return Success, or kInvalidArgument for an empty or duplicate store name.
     [[nodiscard]] score::crypto::Expected<std::monostate, score::crypto::daemon::common::DaemonErrorCode> Load(

@@ -588,6 +588,72 @@ TEST_F(CertManagementServiceTest, ClearSlot_NotifiesTrustStoreAnchorCache)
     EXPECT_TRUE(updated->empty());
 }
 
+// A client request cannot write an exclusive trust-store member slot, although the fixture slot lists the
+// client's UID as a writer. None of the four service writes reaches the backend or reloads the store, and the
+// trust store's own write to the slot still works.
+TEST_F(CertManagementServiceTest, ExclusiveTrustStoreMember_RefusesEveryClientWriteThroughTheService)
+{
+    RecordProperty("PartiallyVerifies", "comp_req__crypto_cert_mgmt__access_control");
+    RecordProperty("Description",
+                   "Refuses certificate store, clear, CRL import and CRL delete requests on an exclusive "
+                   "trust-store member slot, whatever the slot's writer UIDs.");
+    RecordProperty("TestType", "requirements-based");
+    RecordProperty("DerivationTechnique", "requirements-analysis");
+
+    cert::TrustStoreConfig ts_cfg;
+    ts_cfg.store_name = "mutable-roots";
+    ts_cfg.access_policy.allowed_write_uids = {0U};
+    ts_cfg.members.push_back(
+        cert::TrustStoreMemberConfig{std::string{kSlotName}, cert::TrustStoreMemberKind::kExclusiveMutable});
+    ASSERT_TRUE(m_trust_store_manager->Load({ts_cfg}, m_registry, m_slot_manager).has_value());
+
+    const auto ts_handle = m_trust_store_manager->ResolveByName("mutable-roots").value();
+    auto store = m_trust_store_manager->GetStore(ts_handle);
+    ASSERT_NE(store, nullptr);
+    ASSERT_TRUE(m_trust_store_manager->AddRef(ts_handle, kClientA).has_value());
+    const auto initial = store->GetAnchors();
+    ASSERT_TRUE(initial.has_value());
+    ASSERT_EQ(initial->size(), 1U);
+    EXPECT_EQ((*initial)[0]->GetSubject(), kSubjectInitial);
+
+    std::ifstream file(m_cert_updated_path, std::ios::binary);
+    ASSERT_TRUE(file.is_open());
+    const std::vector<std::uint8_t> updated_bytes{std::istreambuf_iterator<char>(file), {}};
+    auto parsed_updated =
+        m_parser->ParseCertificate(updated_bytes.data(), updated_bytes.size(), score::crypto::FormatType::kPem);
+    ASSERT_TRUE(parsed_updated.has_value());
+    const cert::CrlData crl{std::vector<std::uint8_t>{0xD0U, 0xD1U, 0xD2U}, score::crypto::FormatType::kDer};
+
+    const auto updated = m_service->UpdateSlot(m_slot_handle, kClientA, **parsed_updated);
+    ASSERT_FALSE(updated.has_value());
+    EXPECT_EQ(updated.error(), common::DaemonErrorCode::kAccessDenied);
+    const auto cleared = m_service->ClearSlot(m_slot_handle, kClientA);
+    ASSERT_FALSE(cleared.has_value());
+    EXPECT_EQ(cleared.error(), common::DaemonErrorCode::kAccessDenied);
+    const auto crl_imported = m_service->UpdateSlot(m_slot_handle, kClientA, crl, CurrentRevision());
+    ASSERT_FALSE(crl_imported.has_value());
+    EXPECT_EQ(crl_imported.error(), common::DaemonErrorCode::kAccessDenied);
+    const auto crl_deleted = m_service->ClearSlotCrl(m_slot_handle, kClientA);
+    ASSERT_FALSE(crl_deleted.has_value());
+    EXPECT_EQ(crl_deleted.error(), common::DaemonErrorCode::kAccessDenied);
+
+    const auto after = store->GetAnchors();
+    ASSERT_TRUE(after.has_value());
+    ASSERT_EQ(after->size(), 1U);
+    EXPECT_EQ((*after)[0]->GetSubject(), kSubjectInitial);
+    const auto has_crl = m_slot_manager->HasCrl(m_slot_handle, kClientA);
+    ASSERT_TRUE(has_crl.has_value());
+    EXPECT_FALSE(has_crl.value());
+
+    // The trust store's own write to the same slot still works.
+    const auto fp_span = (*after)[0]->GetFingerprint();
+    const std::vector<std::uint8_t> fingerprint(fp_span.begin(), fp_span.end());
+    ASSERT_TRUE(m_trust_store_manager->RemoveMember(ts_handle, fingerprint, kClientA).has_value());
+    const auto removed = store->GetAnchors();
+    ASSERT_TRUE(removed.has_value());
+    EXPECT_TRUE(removed->empty());
+}
+
 // ---------------------------------------------------------------------------
 // Ephemeral cert registration — RegisterCertificate with an invalid slot
 // handle (no persistent backing). The caller supplies a pre-parsed CertObject;
