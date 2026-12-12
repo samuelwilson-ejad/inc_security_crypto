@@ -114,7 +114,8 @@ class CertSlotRegistry : public std::enable_shared_from_this<CertSlotRegistry>
     /// @param client_id Client requesting the write.
     /// @return Success; kInvalidResourceId for an unknown handle; kAccessDenied for a trust-store
     ///         exclusive slot; or the access-policy error when the client has no write permission.
-    /// @note Lock-free read; call only after slot registration is complete.
+    /// @note Lock-free read; call only after slot registration is complete and the trust stores are
+    ///       loaded (SetTrustStoreExclusiveSlots()).
     [[nodiscard]] score::crypto::Expected<std::monostate, score::crypto::daemon::common::DaemonErrorCode>
     CheckWriteAccess(CertSlotHandle handle, data_manager::ClientId client_id) const;
 

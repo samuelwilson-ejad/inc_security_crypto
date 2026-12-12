@@ -251,3 +251,20 @@ TEST_F(CertConfigManagerTest, TrustStoreManager_ExclusiveSlot_MemberOfOnlyOneSto
     const auto memberships = m_trust_store_manager.GetMembershipsForSlot(*excl_handle);
     ASSERT_EQ(memberships.size(), 1U);
 }
+
+// Loading the configured trust stores reserves only the exclusive member slot for its trust store.
+TEST_F(CertConfigManagerTest, TrustStoreManager_Load_ReservesOnlyExclusiveMemberSlots)
+{
+    const auto excl_handle = m_registry->ResolveSlotInternal("test/exclusive-slot");
+    const auto root_handle = m_registry->ResolveSlotInternal("test/root-ca");
+    const auto device_handle = m_registry->ResolveSlotInternal("test/device-cert");
+    ASSERT_TRUE(excl_handle.has_value());
+    ASSERT_TRUE(root_handle.has_value());
+    ASSERT_TRUE(device_handle.has_value());
+
+    EXPECT_TRUE(m_registry->IsTrustStoreExclusiveSlot(*excl_handle));
+    // Shared-static in one store and conditional-external in the other.
+    EXPECT_FALSE(m_registry->IsTrustStoreExclusiveSlot(*root_handle));
+    // Not a trust-store member.
+    EXPECT_FALSE(m_registry->IsTrustStoreExclusiveSlot(*device_handle));
+}

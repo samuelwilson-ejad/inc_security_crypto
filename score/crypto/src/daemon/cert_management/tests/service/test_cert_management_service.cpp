@@ -589,8 +589,8 @@ TEST_F(CertManagementServiceTest, ClearSlot_NotifiesTrustStoreAnchorCache)
 }
 
 // A client request cannot write an exclusive trust-store member slot, although the fixture slot lists the
-// client's UID as a writer. None of the four service writes reaches the backend or reloads the store, and the
-// trust store's own write to the slot still works.
+// client's UID as a writer. None of the four service writes changes the slot or its trust-store anchor, and
+// the trust store's own write to the slot still works.
 TEST_F(CertManagementServiceTest, ExclusiveTrustStoreMember_RefusesEveryClientWriteThroughTheService)
 {
     RecordProperty("PartiallyVerifies", "comp_req__crypto_cert_mgmt__access_control");

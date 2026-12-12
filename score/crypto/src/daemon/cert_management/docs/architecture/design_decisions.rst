@@ -89,7 +89,8 @@ relationship:
      - Slot is externally managed; the trust store may not mutate it.
    * - ``kExclusiveMutable``
      - Slot is trust-store-owned; ``AddCertificateToTrustStore`` may write to it.
-       Client slot writes to it are refused.
+       Client slot writes to it are refused. A slot can be the exclusive member
+       of at most one trust store; a second listing makes those stores unavailable.
    * - ``kConditionalExternal``
      - Slot is externally managed; anchor is disabled if the cert fingerprint
        changes unexpectedly until the application acknowledges the update.
@@ -217,11 +218,8 @@ Consequences
   holds both collaborators, rather than introducing a cycle between them.
 * ``CertSlotManager`` stays usable, and testable, without a ``TrustStoreManager``
   — it has no awareness that trust stores exist.
-* A client cannot write a ``kExclusiveMutable`` trust-store member slot directly,
-  whatever its ``allowed_write_uids``: ``CertSlotRegistry::CheckWriteAccess``
-  refuses the write (see ``dec_rec__crypto_cert_mgmt__deny_mutation``). Such a
-  slot is written only by its trust store, so the trust store's write-access
-  gate, cache updates and write serialization cannot be bypassed.
+* Client writes to a ``kExclusiveMutable`` member slot are refused, so they
+  never bypass this notification (see ``dec_rec__crypto_cert_mgmt__deny_mutation``).
 
 **Negative:**
 
@@ -418,7 +416,9 @@ records these slots in ``CertSlotRegistry`` at startup, and
 writes its exclusive members through the trust-store seam of
 ``CertSlotManager``, after its own write-access check. A recorded slot whose
 ``allowed_write_uids`` is not empty is reported in the log at startup; its
-writer UIDs grant nothing.
+writer UIDs grant nothing. A slot that more than one trust store lists as an
+exclusive member is reported too, and those stores are unavailable until the
+configuration is corrected.
 
 Consequences
 ------------
@@ -430,9 +430,11 @@ Consequences
 * Write access to a trust store is independent of write access to its member
   slots — a trust-store administrator can add/remove exclusive members without
   holding write access to the shared-static backing slot.
-* An exclusive trust-store member slot cannot be written past its trust store,
-  even when its slot policy lists writer UIDs, so the trust store's write-access
-  gate is the only way to change it.
+* A client cannot write a ``kExclusiveMutable`` member slot directly, even when
+  its slot policy lists writer UIDs, so client writes cannot bypass the trust
+  store's write-access gate, cache updates or write serialization. As a slot is
+  the exclusive member of at most one trust store, a second store cannot write
+  it either.
 * Consistent with the ``key_management`` pattern — same mental model for
   operators configuring both subsystems.
 
@@ -443,6 +445,10 @@ Consequences
 * Misconfigured ``allowed_write_uids`` sets are caught at runtime, not at compile time.
 * Long-term refactoring to a shared ACL component will require updating
   enforcement sites in both ``key_management`` and ``cert_management``.
+* The exclusive-slot guard depends on ``TrustStoreManager::Load`` having recorded
+  the exclusive member slots in the ``CertSlotRegistry`` that ``CertSlotManager``
+  uses. The registry therefore holds one piece of trust-store-derived state, set
+  once at startup.
 
 ---
 

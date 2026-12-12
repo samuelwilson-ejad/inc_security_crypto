@@ -74,7 +74,17 @@ score::crypto::Expected<CertSlotManager::SlotWriter, Error> CertSlotManager::Aut
     const auto write_res = m_registry->CheckWriteAccess(slot, client_id);
     if (!write_res.has_value())
     {
-        score::mw::log::LogError() << kLogPrefix << operation << ": write access denied for slot " << slot.index;
+        const auto& slot_name = cfg_res.value().get().slot_name;
+        if (m_registry->IsTrustStoreExclusiveSlot(slot))
+        {
+            score::mw::log::LogError() << kLogPrefix << operation << ": slot '" << slot_name
+                                       << "' is an exclusive trust-store member and is written only by its trust store";
+        }
+        else
+        {
+            score::mw::log::LogError() << kLogPrefix << operation << ": write access denied for slot '" << slot_name
+                                       << "'";
+        }
         return score::crypto::make_unexpected(write_res.error());
     }
 

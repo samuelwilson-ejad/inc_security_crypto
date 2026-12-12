@@ -49,7 +49,8 @@ class SlotHandlerFactory;
 ///
 ///   Reads — the ICertSlotManager operations. Each one calls CheckSlotAccess for the requesting client.
 ///
-///   Writes — the operations that change a slot. Each one calls CheckSlotAccess and CheckWritePermission.
+///   Writes — the operations that change a slot. Each one calls CheckSlotAccess and CheckWritePermission,
+///            and refuses a trust-store exclusive slot (CertSlotRegistry::CheckWriteAccess).
 ///            Called by CertManagementService, which runs the trust-store notification afterwards.
 ///
 ///   Trust-store seam — the methods that TrustStoreManager and TrustStoreHandler use, within this
@@ -158,7 +159,7 @@ class CertSlotManager final : public ICertSlotManager
         data_manager::ClientId client_id) override;
 
     // -----------------------------------------------------------------------
-    // Writes (CheckSlotAccess + CheckWritePermission inside)
+    // Writes (CheckSlotAccess + CheckWritePermission inside; trust-store exclusive slots are refused)
     // -----------------------------------------------------------------------
 
     /// @brief Store a certificate in a slot.

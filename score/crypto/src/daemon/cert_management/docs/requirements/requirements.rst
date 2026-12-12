@@ -127,6 +127,8 @@ Functional requirements
 
    Certificate-slot and trust-store mutations shall require an explicitly
    authorized client UID. Empty write allowlists shall not grant access.
+   A certificate slot that a trust store lists as an exclusive member shall be
+   mutable only through that trust store, whatever the slot's write allowlist.
 
 .. comp_req:: Export a certificate's public key only for the certificate it describes
    :id: comp_req__crypto_cert_mgmt__public_key_export

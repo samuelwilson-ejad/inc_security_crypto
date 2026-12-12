@@ -55,8 +55,9 @@ namespace score::crypto::daemon::cert_management
 /// trust-store write policy and then forwards each operation to the store's handler.
 ///
 /// Startup:
-///   Load() creates one handler per configured store and builds the reverse index. Cert
-///   content is NOT loaded at startup.
+///   Load() creates one handler per configured store, builds the reverse index and reserves
+///   the exclusive member slots in the CertSlotRegistry, so that only their trust store writes
+///   them. Cert content is NOT loaded at startup.
 ///
 /// Cache lifecycle:
 ///   A handler's anchor and CRL cache is warm only while a client holds the store. AddRef()
@@ -105,12 +106,14 @@ class TrustStoreManager
     ///   - Reserves every kExclusiveMutable member slot in the registry
     ///     (CertSlotRegistry::SetTrustStoreExclusiveSlots), so that only its trust store writes it;
     ///     a reserved slot configured with writer UIDs is reported in the log
+    ///   - A slot that more than one store lists as exclusive is logged, and those stores are not
+    ///     valid; the slot stays reserved
     ///   - Does NOT load cert content — a store is warmed when a client binds it (AddRef)
     ///
     /// A store whose members or persisted state cannot be used is still created but is not valid
     /// (TrustStoreHandler::IsValid()); it refuses to bind, resolve, and mutate, so a client gets an
     /// error instead of a store with fewer members or default state. Its exclusive member slots are
-    /// still reserved.
+    /// still reserved. A rejected configuration leaves the earlier reservation in place.
     ///
     /// @param store_configs  Trust store configurations; the vector index becomes the TrustStoreId.
     /// @param slot_registry  Registry used to resolve member slot names to CertSlotHandle and to

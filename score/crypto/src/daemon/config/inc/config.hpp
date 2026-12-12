@@ -611,8 +611,9 @@ class CertificateConfig
         /// ICertSlotHandler implementation.
         /// Backend-specific locators (file path, token label) live in the deployment descriptor.
         std::string storage_backend{"DEFAULT"};
-        std::vector<uint32_t> allowed_uids;        ///< UIDs permitted to read/load from the slot
-        std::vector<uint32_t> allowed_write_uids;  ///< UIDs permitted to write into the slot
+        std::vector<uint32_t> allowed_uids;  ///< UIDs permitted to read/load from the slot
+        /// UIDs permitted to write into the slot; grants nothing on an exclusive trust-store member slot.
+        std::vector<uint32_t> allowed_write_uids;
         /// @brief Absolute path to the deployment descriptor file.
         std::string deployment_path;
         /// @brief Deployment descriptor format identifier. Defaults to "kv".

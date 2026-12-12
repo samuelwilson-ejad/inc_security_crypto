@@ -35,6 +35,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -94,13 +95,16 @@ class TrustStoreHandler final : public ITrustStoreHandler
     /// @param registry     Resolves member slot names to slot handles and configurations. May be null,
     ///                     in which case the store has no resolvable members.
     /// @param slot_manager Provides slot backends and the shared CertObject cache. May be null.
+    /// @param shared_exclusive_slots Indices of the slots that more than one store lists as an exclusive
+    ///                     member. A store that lists one of them as exclusive is not valid.
     ///
     /// Reads the persisted member state from the store's deployment descriptor. No certificate
     /// content is loaded; the cache is built by LoadCache() when a client binds the store.
     TrustStoreHandler(TrustStoreHandle handle,
                       TrustStoreConfig config,
                       CertSlotRegistry::Sptr registry,
-                      CertSlotManager::Sptr slot_manager);
+                      CertSlotManager::Sptr slot_manager,
+                      const std::unordered_set<uint32_t>& shared_exclusive_slots);
 
     // -----------------------------------------------------------------------
     // ITrustStoreHandler
@@ -127,7 +131,8 @@ class TrustStoreHandler final : public ITrustStoreHandler
     [[nodiscard]] const TrustStoreConfig& GetConfig() const noexcept;
 
     /// Whether the store can be used. A store is not valid when a member does not name a
-    /// configured slot, a slot is listed twice, or its persisted state is unreadable or malformed.
+    /// configured slot, a slot is listed twice, an exclusive member is also an exclusive member of
+    /// another store, or its persisted state is unreadable or malformed. Fixed at construction.
     /// An invalid store returns kTrustStoreInvalid from every read and mutation instead of running
     /// with a subset of its members or with default state. The cause is logged once at startup.
     [[nodiscard]] bool IsValid() const noexcept
@@ -357,9 +362,10 @@ class TrustStoreHandler final : public ITrustStoreHandler
 
     /// The cached anchors, in no particular order. Empty while the store is not warm.
     [[nodiscard]] std::vector<CertObject::Sptr> AnchorsLocked() const;
-    /// Check that every member names a configured slot, once. Returns false and logs otherwise,
-    /// so a store with an unknown or repeated member is refused rather than partly loaded.
-    [[nodiscard]] bool ValidateMembers() const;
+    /// Check that every member names a configured slot, once, and that no exclusive member is in
+    /// @p shared_exclusive_slots. Returns false and logs otherwise, so a store with an unknown,
+    /// repeated or shared exclusive member is refused rather than partly loaded.
+    [[nodiscard]] bool ValidateMembers(const std::unordered_set<uint32_t>& shared_exclusive_slots) const;
 
     /// Read the persisted member state. An absent state file is the first run and is not an
     /// error; an unreadable or malformed one returns false and logs. Such a file is never treated

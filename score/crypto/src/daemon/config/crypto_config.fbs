@@ -111,7 +111,7 @@ table CertSlotEntry {
   storage_backend: string = "DEFAULT";
   /// UIDs intended to be permitted to read/load from the slot; currently unenforced
   allowed_uids: [uint32];
-  /// UIDs permitted to write into the slot
+  /// UIDs permitted to write into the slot; grants nothing on an exclusive trust-store member slot
   allowed_write_uids: [uint32];
   /// Absolute path to the KV deployment descriptor
   deployment_path: string (required);

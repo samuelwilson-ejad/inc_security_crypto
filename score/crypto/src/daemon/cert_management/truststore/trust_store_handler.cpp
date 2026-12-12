@@ -52,13 +52,14 @@ bool IsEmptySlotError(Error error)
 TrustStoreHandler::TrustStoreHandler(TrustStoreHandle handle,
                                      TrustStoreConfig config,
                                      CertSlotRegistry::Sptr registry,
-                                     CertSlotManager::Sptr slot_manager)
+                                     CertSlotManager::Sptr slot_manager,
+                                     const std::unordered_set<uint32_t>& shared_exclusive_slots)
     : m_handle{handle},
       m_config{std::move(config)},
       m_registry{std::move(registry)},
       m_slot_manager{std::move(slot_manager)}
 {
-    m_valid = ValidateMembers() && LoadState();
+    m_valid = ValidateMembers(shared_exclusive_slots) && LoadState();
 }
 
 TrustStoreHandle TrustStoreHandler::GetHandle() const noexcept
@@ -75,7 +76,7 @@ const TrustStoreConfig& TrustStoreHandler::GetConfig() const noexcept
 // Persisted member state
 // ---------------------------------------------------------------------------
 
-bool TrustStoreHandler::ValidateMembers() const
+bool TrustStoreHandler::ValidateMembers(const std::unordered_set<uint32_t>& shared_exclusive_slots) const
 {
     // Without a registry, member names cannot be resolved. A store that lists members cannot be used
     // without them, and one with no members has nothing to check.
@@ -107,6 +108,15 @@ bool TrustStoreHandler::ValidateMembers() const
         {
             score::mw::log::LogError() << kLogPrefix << "Trust store " << m_config.store_name << " lists member "
                                        << member.slot_name << " more than once";
+            valid = false;
+        }
+        // Each store would write the slot past the other's write policy and mutex.
+        if (member.kind == TrustStoreMemberKind::kExclusiveMutable &&
+            shared_exclusive_slots.count(slot.value().index) != 0U)
+        {
+            score::mw::log::LogError() << kLogPrefix << "Trust store " << m_config.store_name
+                                       << " lists exclusive member " << member.slot_name
+                                       << ", which another trust store also lists as exclusive";
             valid = false;
         }
     }
