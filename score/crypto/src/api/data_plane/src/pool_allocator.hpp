@@ -24,6 +24,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 namespace score
@@ -35,7 +36,8 @@ namespace crypto
 /// @brief Allocator for the fixed pool SHM region.
 ///
 /// Manages the pool SHM region created and mapped by IReadWriteMemoryFactory.
-/// Responsible only for sector-level bookkeeping
+/// Responsible only for sector-level bookkeeping, including the quarantine of slots that are
+/// deallocated while a request the daemon may still execute holds them (see Hold()).
 class PoolAllocator final : public IPoolAllocator
 {
   private:
@@ -72,6 +74,12 @@ class PoolAllocator final : public IPoolAllocator
 
     void Deallocate(score::cpp::span<std::uint8_t> slot) noexcept override;
 
+    score::crypto::Expected<std::shared_ptr<const void>, AllocationError> Hold(std::size_t offset,
+                                                                               std::size_t size) noexcept override;
+
+    /// @brief Number of chunks deallocated while still held, i.e. not yet available for reuse.
+    std::size_t GetQuarantinedChunkCount() const noexcept;
+
     std::size_t GetChunkSize() const noexcept override;
 
     std::uint64_t GetNodeId() const noexcept override;
@@ -86,10 +94,41 @@ class PoolAllocator final : public IPoolAllocator
         std::size_t size;
     };
 
-    /// @brief Marks a range of sectors as free.
+    struct SectorRange
+    {
+        std::size_t start;
+        std::size_t count;
+    };
+
+    /// @brief Sector bookkeeping. Shared with outstanding holds, so that a hold can be released on any thread,
+    /// also after the allocator is gone, without extending the allocator's (and the SHM region's) lifetime.
+    struct SectorState
+    {
+        /// Guards every member below.
+        std::mutex mutex;
+        /// Bitmap: bit set (1) --> sector free; bit clear (0) --> sector occupied.
+        std::vector<bool> free_sectors{};
+        /// Holds per sector: requests that reference the sector and that the daemon may still execute.
+        std::vector<std::uint32_t> hold_counts{};
+        /// Sectors deallocated while held; they become free when their last hold is released.
+        std::vector<bool> quarantined_sectors{};
+        std::size_t quarantined_count{0U};
+    };
+
+    /// @brief Hold returned by Hold(); releases its sectors when destroyed.
+    class SectorHold;
+
+    /// @brief Drops one hold from each sector of @p sectors and frees quarantined sectors left without a hold.
+    static void ReleaseHold(SectorState& state, SectorRange sectors) noexcept;
+
+    /// @brief Converts a byte range of the pool into the sectors it covers.
+    /// @return The sectors, or std::nullopt if the range is empty, misaligned or outside the pool.
+    std::optional<SectorRange> ToSectorRange(ChunkRange range) const noexcept;
+
+    /// @brief Marks a range of sectors as free, or as quarantined while held. Requires the sector lock.
     void ReleaseChunks(ChunkRange range) noexcept;
 
-    /// @brief Find @sectors_needed contiguous free sectors using first-fit algorithm.
+    /// @brief Find @sectors_needed contiguous free sectors using first-fit algorithm. Requires the sector lock.
     ///
     /// @return Index of the first sector in the run, or AllocationError::kFragmentationError if not found.
     score::crypto::Expected<std::size_t, AllocationError> AllocateContiguousChunks(std::size_t sectors_needed) const;
@@ -104,10 +143,8 @@ class PoolAllocator final : public IPoolAllocator
     // Reference wrapper for guaranteed non-null access (safe even if moved)
     std::reference_wrapper<IReadWriteMemory> m_pool_memory;
 
-    mutable std::mutex m_mutex;
-
-    /// Bitmap: bit set (1) --> sector free; bit clear (0) --> sector occupied.
-    std::vector<bool> m_free_sectors{};
+    /// Sector bookkeeping, guarded by its own mutex. Created by the constructor, never null.
+    std::shared_ptr<SectorState> m_sectors;
 };
 
 }  // namespace crypto

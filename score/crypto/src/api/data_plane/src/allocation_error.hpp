@@ -33,6 +33,7 @@ enum class AllocationError : std::uint32_t
     kPoolNotInitialized = 0x0004,
     kActivationFailed = 0x0005,
     kInvalidArgument = 0x0007,
+    kOutOfMemory = 0x0008,  ///< Heap allocation failed.
 };
 
 }  // namespace crypto

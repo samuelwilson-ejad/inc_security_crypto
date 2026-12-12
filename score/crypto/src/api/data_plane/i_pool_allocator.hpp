@@ -20,6 +20,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 
 namespace score
 {
@@ -53,8 +54,23 @@ class IPoolAllocator
     virtual score::crypto::Expected<score::cpp::span<std::uint8_t>, AllocationError> Allocate(std::size_t size) = 0;
 
     /// @brief Deallocate a region returned by Allocate().
-    /// @param region  Span returned by Allocate()
+    ///
+    /// Chunks that are still held (see Hold()) are quarantined instead of freed: they become
+    /// allocatable again only once every hold on them has been released.
+    /// @param slot  Span returned by Allocate()
     virtual void Deallocate(score::cpp::span<std::uint8_t> slot) noexcept = 0;
+
+    /// @brief Marks an allocated slot as used by a request that the daemon may still execute.
+    ///
+    /// While the returned hold exists, Deallocate() of the slot does not make its chunks available to
+    /// Allocate(). Destroying the hold releases it; quarantined chunks are freed when their last hold goes.
+    /// The hold does not keep the allocator alive and may be destroyed on any thread, also after the allocator.
+    /// @param offset  Byte offset of the slot within the pool region (as returned by GetOffset()).
+    /// @param size    Number of bytes of the slot the request may access.
+    /// @return The hold on success; AllocationError::kInvalidArgument if the range is not an allocated slot of
+    ///         this pool, AllocationError::kOutOfMemory if the hold itself cannot be allocated.
+    virtual score::crypto::Expected<std::shared_ptr<const void>, AllocationError> Hold(std::size_t offset,
+                                                                                       std::size_t size) noexcept = 0;
 
     /// @brief Chunk size in bytes.
     virtual std::size_t GetChunkSize() const noexcept = 0;

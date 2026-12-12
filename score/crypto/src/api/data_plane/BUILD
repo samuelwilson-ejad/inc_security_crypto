@@ -11,7 +11,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # *******************************************************************************
 
-load("@rules_cc//cc:defs.bzl", "cc_library")
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
 
 cc_library(
     name = "data_plane_client",
@@ -47,5 +47,23 @@ cc_library(
         "//score/crypto/src/daemon/mediator:mediator_operations",
         "@score_communication//score/memory/shared",
         "@score_baselibs//score/mw/log",
+    ],
+)
+
+cc_library(
+    name = "data_plane_test_doubles",
+    testonly = True,
+    hdrs = ["src/data_plane_test_doubles.hpp"],
+    visibility = ["//:__subpackages__"],
+    deps = ["//score/crypto/common:crypto_common"],
+)
+
+cc_test(
+    name = "pool_allocator_test",
+    srcs = ["src/pool_allocator_test.cpp"],
+    deps = [
+        ":data_plane_client",
+        ":data_plane_test_doubles",
+        "@googletest//:gtest_main",
     ],
 )
