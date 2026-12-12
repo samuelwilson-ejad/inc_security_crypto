@@ -36,6 +36,8 @@ TranscoderSpan::~TranscoderSpan() noexcept
     {
         if (auto allocator = pool_allocator_weak().lock())
         {
+            // If the daemon may still use the slot (the request timed out or its connection failed), the request's
+            // hold keeps the slot quarantined until the daemon is done with it.
             allocator->Deallocate(pool_span());
         }
         // If allocator is already destroyed, no cleanup needed (safe no-op)

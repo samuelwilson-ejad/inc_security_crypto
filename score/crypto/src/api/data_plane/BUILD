@@ -21,6 +21,8 @@ cc_library(
         "src/buffer_shm_transcoder.hpp",
         "src/pool_allocator.cpp",
         "src/pool_allocator.hpp",
+        "src/pool_guarded_connection.cpp",
+        "src/pool_guarded_connection.hpp",
         "src/shm_memory_allocator.cpp",
         "src/shm_memory_allocator.hpp",
         "src/shm_memory_factory.cpp",
@@ -64,6 +66,19 @@ cc_test(
     deps = [
         ":data_plane_client",
         ":data_plane_test_doubles",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "pool_guarded_connection_test",
+    srcs = ["src/pool_guarded_connection_test.cpp"],
+    deps = [
+        ":data_plane_client",
+        ":data_plane_test_doubles",
+        "//score/crypto/src/api/control_plane:control_plane_hdr",
+        "//score/crypto/src/daemon/common",
+        "//score/crypto/src/daemon/control_plane",
         "@googletest//:gtest_main",
     ],
 )

@@ -53,6 +53,8 @@ cc_test(
     deps = [
         "//score/crypto/src/api/control_plane:control_plane",
         "//score/crypto/src/api/control_plane:control_plane_hdr",
+        "//score/crypto/src/api/data_plane:data_plane_client",
+        "//score/crypto/src/api/data_plane:data_plane_test_doubles",
         "//score/crypto/src/ipc/message_passing_adapter:message_passing_client",
         "//score/crypto/src/ipc/message_passing_adapter:message_passing_server",
         "//score/crypto/src/ipc/message_passing_adapter:ipc_config",

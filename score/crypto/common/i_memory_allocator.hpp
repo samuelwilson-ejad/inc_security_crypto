@@ -33,6 +33,11 @@ namespace crypto
 /// The daemon enforces per-application quotas. Allocation may fail if the
 /// quota is exceeded or the requested memory type is not available.
 ///
+/// Memory from this allocator is passed to operations without copying. If an operation returns
+/// kOperationResponseTimedOut or kConnectionFailed, the daemon may still be reading or writing that
+/// memory. Its contents are then undefined, and the application must not reuse the memory for other
+/// data (in particular secrets) while the operation may still be running.
+///
 /// @see dec_rec__crypto__memory_allocator_separation for the rationale
 ///      behind separating this interface from ICryptoStack.
 // TODO: What would be the initial values on the allocated memory? Zeroed out by default? Uninitialized? This should be

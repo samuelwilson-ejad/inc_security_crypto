@@ -47,6 +47,23 @@ cc_test(
     ],
 )
 
+cc_test(
+    name = "crypto_stack_impl_unit_test",
+    srcs = ["src/api/crypto_stack_impl_test.cpp"],
+    deps = [
+        ":crypto_stack",
+        "//score/crypto/common:crypto_common",
+        "//score/crypto/config:context_configs",
+        "//score/crypto/contexts:context_bases",
+        "//score/crypto/src/api/control_plane",
+        "//score/crypto/src/api/data_plane:data_plane_client",
+        "//score/crypto/src/api/data_plane:data_plane_test_doubles",
+        "//score/crypto/src/daemon/common",
+        "//score/crypto/src/daemon/control_plane",
+        "@googletest//:gtest_main",
+    ],
+)
+
 cc_library(
     name = "crypto_stack",
     srcs = [

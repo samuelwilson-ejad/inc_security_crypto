@@ -13,6 +13,11 @@
 
 #include "score/crypto/src/api/control_plane/connection_factory.hpp"
 #include "score/crypto/src/api/control_plane/src/control_plane_connection.hpp"
+#include "score/crypto/src/api/data_plane/src/buffer_shm_transcoder.hpp"
+#include "score/crypto/src/api/data_plane/src/data_plane_test_doubles.hpp"
+#include "score/crypto/src/api/data_plane/src/pool_allocator.hpp"
+#include "score/crypto/src/api/data_plane/src/pool_guarded_connection.hpp"
+#include "score/crypto/src/api/data_plane/src/shm_region_registry.hpp"
 #include "score/crypto/src/daemon/config/inc/config.hpp"
 #include "score/crypto/src/daemon/control_plane/control_operations.h"
 #include "score/crypto/src/daemon/control_plane/i_handler_chain_factory.hpp"
@@ -1170,6 +1175,85 @@ TEST(MessagePassingAdapterIntegrationTest, LateResponseDoesNotCompleteNextReques
     ASSERT_TRUE(follow_up_call_finished) << "The follow-up request did not finish after release";
     const auto follow_up_result = follow_up_future.get();
     ExpectEchoResponse(follow_up_result, kLateResponseGuardPayload);
+}
+
+TEST(MessagePassingAdapterIntegrationTest, PoolSlotOfTimedOutRequestIsNotReusedUntilDaemonFinishesIt)
+{
+    constexpr std::uint64_t kPoolNodeId{0x51U};
+    constexpr std::size_t kSlotSize{64U};
+    RunningServer server;
+    ASSERT_TRUE(server.Start());
+    score::crypto::api::control_plane::ConnectionFactory connection_factory;
+    auto connection_result = connection_factory.EstablishConnection(
+        std::string{::score::crypto::ipc::kScoreConnectionEndpointPrefix} + server.service_identifier());
+    ASSERT_TRUE(connection_result.has_value());
+
+    // A pool with a single slot: a second request can only get the slot the timed-out request used.
+    auto pool_result = score::crypto::PoolAllocator::Create(
+        score::crypto::ShmCreateResult{kPoolNodeId, std::make_unique<score::crypto::test::HeapMemory>(kSlotSize)},
+        kSlotSize);
+    ASSERT_TRUE(pool_result.has_value());
+    const auto pool = std::move(pool_result).value();
+    score::crypto::BufferShmTranscoder transcoder{pool, std::make_shared<score::crypto::ShmRegionRegistry>(kSlotSize)};
+    score::crypto::PoolGuardedConnection connection{std::move(connection_result).value(), pool};
+    std::array<std::uint8_t, kSlotSize> input{};
+    input.fill(0xA5U);
+
+    // As a context does: the input goes through a pool slot, released when the call returns.
+    std::promise<ClientResult> timed_out_promise;
+    auto timed_out_future = timed_out_promise.get_future();
+    std::thread request_thread([&transcoder, &connection, &input, &timed_out_promise] {
+        auto tspan = transcoder.Acquire(input);
+        if (!tspan.has_value())
+        {
+            timed_out_promise.set_value(score::crypto::make_unexpected(score::crypto::CryptoErrorCode::kInternalError));
+            return;
+        }
+        protocol::OperationRequestBuilder builder;
+        builder.operation(kEchoOperationId).with_in_val_uint64(kBlockedPayload);
+        transcoder.AppendInputBuffer(builder, tspan.value());
+        auto operations = builder.build();
+        if (!operations.has_value())
+        {
+            timed_out_promise.set_value(score::crypto::make_unexpected(score::crypto::CryptoErrorCode::kInternalError));
+            return;
+        }
+        auto request = protocol::ControlRequest{};
+        request.data_node_id = 1U;
+        request.operations = std::move(operations).value();
+        timed_out_promise.set_value(connection.SendRequest(request, std::chrono::milliseconds{250}));
+    });
+
+    const bool handler_entered = server.handler_blocker().WaitUntilEntered(std::chrono::seconds{3});
+    const bool call_finished = timed_out_future.wait_for(std::chrono::seconds{3}) == std::future_status::ready;
+    if (!handler_entered || !call_finished)
+    {
+        server.handler_blocker().Release();
+        request_thread.join();
+        FAIL() << "The first request did not reach the handler and time out";
+    }
+    request_thread.join();  // The request's TranscoderSpan has released its slot.
+    const auto timed_out_result = timed_out_future.get();
+    ASSERT_FALSE(timed_out_result.has_value());
+    EXPECT_EQ(timed_out_result.error(), score::crypto::CryptoErrorCode::kOperationResponseTimedOut);
+
+    // The daemon is still executing the request: its slot must not be handed to another request.
+    const auto quarantined_while_running = pool->GetQuarantinedChunkCount();
+    const bool reused_while_running = transcoder.Acquire(input).has_value();
+
+    server.handler_blocker().Release();
+    const auto release_deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+    while ((pool->GetQuarantinedChunkCount() != 0U) && (std::chrono::steady_clock::now() < release_deadline))
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    }
+
+    EXPECT_EQ(quarantined_while_running, 1U);
+    EXPECT_FALSE(reused_while_running) << "The slot of a request still running on the daemon was reused";
+    EXPECT_EQ(pool->GetQuarantinedChunkCount(), 0U) << "The late response did not release the slot";
+    const auto reused_after_completion = transcoder.Acquire(input);
+    ASSERT_TRUE(reused_after_completion.has_value());
+    EXPECT_EQ(reused_after_completion->obj_node_offset().offset, 0U);
 }
 
 TEST(MessagePassingAdapterIntegrationTest, ParallelClientsCompleteAllRequests)

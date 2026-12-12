@@ -104,7 +104,8 @@ package "Buffer Transcoder" as BufferTranscoder  #FFF0F0 {
          (kInBand not allowed; requires SHM for daemon write-back)
 
       TranscoderSpan destructor auto-releases
-      pool slot if kind == kPool
+      pool slot if kind == kPool (the slot stays
+      quarantined while a request still holds it)
     end note
 
     IBufferTranscoder -[hidden]-> BufferShmTranscoder
@@ -118,7 +119,8 @@ package "Buffer Transcoder" as BufferTranscoder  #FFF0F0 {
 package "Pool Allocator" as PoolAllocation  #FFFBF0 {
     interface IPoolAllocator <<Interface>> {
         + Allocate(size : size_t) : Expected<span<uint8_t>, AllocationError>
-        + Deallocate(region : span<uint8_t>)
+        + Deallocate(slot : span<uint8_t>)
+        + Hold(offset : size_t, size : size_t) : Expected<shared_ptr<const void>, AllocationError>
         + GetChunkSize() : size_t
         + GetNodeId() : uint64_t
         + GetOffset(slot : span<const uint8_t>) : Expected<size_t, AllocationError>
@@ -128,15 +130,35 @@ package "Pool Allocator" as PoolAllocation  #FFFBF0 {
         - m_chunk_size : size_t
         - m_node_id : uint64_t
         - m_pool_memory : IReadWriteMemory::Uptr
-        - m_mutex : mutable mutex
-        - m_free_sectors : vector<bool>
+        - m_sectors : shared_ptr<SectorState>
         --
         + PoolAllocator(pool_memory : IReadWriteMemory::Uptr, slot_size : size_t)
         + ~PoolAllocator()
+        + GetQuarantinedChunkCount() : size_t
     }
 
+    class PoolGuardedConnection <<Decorator>> {
+        - m_connection : shared_ptr<IConnection>
+        - m_pool_allocator : weak_ptr<IPoolAllocator>
+        --
+        + SendRequest(request : ControlRequest&, timeout) : Expected<ControlResponse, CryptoErrorCode>
+    }
+
+    note bottom of PoolGuardedConnection
+      Wraps the connection of each CryptoStack.
+      Takes a Hold() on every pool slot a request
+      references and hands the holds to the transport
+      in ControlRequest::in_flight_resources. The
+      transport keeps them until the daemon's terminal
+      response arrives, also after a client timeout.
+    end note
+
     note bottom of PoolAllocator
-      m_free_sectors bitmap: 1=free, 0=occupied
+      SectorState (mutex, shared with holds):
+        free_sectors bitmap: 1=free, 0=occupied
+        hold_counts: holds per sector
+        quarantined_sectors: deallocated while held,
+        freed when the last hold is released
       Destructor: m_pool_memory.reset()
       triggers IReadWriteMemory destructor,
       releasing the underlying pool memory.
@@ -149,6 +171,7 @@ package "Pool Allocator" as PoolAllocation  #FFFBF0 {
 
     IPoolAllocator -[hidden]-> PoolAllocator
     PoolAllocator -[hidden]-> AllocatedRegion
+    PoolAllocator -[hidden]-> PoolGuardedConnection
 }
 
 ' ====================================================================
@@ -269,6 +292,7 @@ IBufferTranscoder <|.. BufferShmTranscoder
 TranscoderSpan ..> Kind : uses enum
 BufferShmTranscoder ..> TranscoderSpan : creates
 BufferShmTranscoder ..> IPoolAllocator : Allocate() / GetOffset()
+PoolGuardedConnection ..> IPoolAllocator : Hold()
 BufferShmTranscoder ..> IShmRegionRegistry : IdentifyNode() / GetOffset()
 
 IPoolAllocator <|.. PoolAllocator

@@ -44,14 +44,22 @@ struct ShmObjectNodeAndOffset
 /// @brief RAII token returned by IBufferTranscoder::Acquire() for both input and output paths.
 ///
 /// Automatically releases pool slots on destruction. Move-only to prevent double-free.
+///
+/// Requests that may outlive the call: when SendRequest() returns because of a timeout or a transport
+/// failure, the daemon may still read or write the request's SHM buffers.
+/// - kPool: the slot is released as usual; the pool keeps it quarantined until the daemon is done with the
+///   request (see PoolGuardedConnection), so no other request can receive it meanwhile.
+/// - kBulk: the buffer belongs to the caller and is not tracked. After such an error its contents are
+///   undefined and the daemon may still access it; the caller must not reuse the buffer for other data
+///   (in particular secrets) while the request may still be running, and should release it instead.
 class TranscoderSpan
 {
   public:
     enum class Kind : std::uint8_t
     {
         kInBand,  ///< In-band: daemon returns result inline in response.
-        kPool,    ///< Pool SHM: slot reserved; freed automatically on destruction.
-        kBulk     ///< Bulk SHM: caller span already in a mapped region; zero-copy.
+        kPool,    ///< Pool SHM: slot reserved; freed automatically on destruction (quarantined while in flight).
+        kBulk     ///< Bulk SHM: caller span already in a mapped region; zero-copy; owned by the caller.
     };
 
     /// @brief Current buffer routing kind.
@@ -112,6 +120,7 @@ class TranscoderSpan
     }
 
     /// @brief Destructor: automatically releases pool slot if kind == kPool.
+    /// A slot still held by a request the daemon may be executing is quarantined by the pool, not reused.
     ~TranscoderSpan() noexcept;
 
     // Move-only semantics

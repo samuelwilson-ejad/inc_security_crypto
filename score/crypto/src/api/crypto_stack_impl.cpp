@@ -23,6 +23,7 @@
 #include "score/crypto/src/api/data_plane/i_read_write_memory_factory.hpp"
 #include "score/crypto/src/api/data_plane/i_shm_region_registry.hpp"
 #include "score/crypto/src/api/data_plane/src/buffer_shm_transcoder.hpp"
+#include "score/crypto/src/api/data_plane/src/pool_guarded_connection.hpp"
 #include "score/crypto/src/api/data_plane/src/shm_memory_allocator.hpp"
 
 #include "score/crypto/src/api/control_plane/i_connection.hpp"
@@ -45,6 +46,12 @@ CryptoStackImpl::CryptoStackImpl(const CryptoStackConfig& config,
                                  std::shared_ptr<IShmRegionRegistry> registry)
     : m_config(config), m_connection(std::move(connection)), m_shm_factory(std::move(factory)), m_shm_registry(registry)
 {
+    if ((m_connection != nullptr) && (pool_allocator != nullptr))
+    {
+        // Every context and object of this stack sends through this connection, so pool slots of a request that
+        // may still run on the daemon after its caller stopped waiting are never handed to another request.
+        m_connection = std::make_shared<PoolGuardedConnection>(std::move(m_connection), pool_allocator);
+    }
     m_transcoder = std::make_shared<BufferShmTranscoder>(std::move(pool_allocator), std::move(registry));
 }
 
